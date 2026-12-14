@@ -68,7 +68,7 @@ bash tools/build-release-app.sh
 
 ### 3. 双轨远程同步（私有备份 + 公开开源）
 ```sh
-# 轨道 A：推送完整 master 历史到私有备份仓（priv-github / priv-gitee / priv-gitcode）
+# 轨道 A：推送完整 master 历史到私有备份仓（backup-github / backup-gitee / backup-gitcode）
 sh tools/sync-private.sh
 
 # 轨道 B：导出脱敏干净快照到独立 public 分支并推送三端公开仓（github / gitee / gitcode）
