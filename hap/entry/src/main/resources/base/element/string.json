@@ -1,0 +1,14 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "NextDB 数据库客户端（OpenHarmony 适配版）" },
+    { "name": "EntryAbility_desc", "value": "NextDB 数据库客户端" },
+    { "name": "EntryAbility_label", "value": "NextDB(from dbx)" },
+    { "name": "internet_reason", "value": "用于连接数据库与本地后端服务" },
+    { "name": "file_access_reason", "value": "记住你用「选择目录」授权过的 SQL 文件目录，下次打开仍能读取其中的 .sql 文件" },
+    { "name": "pasteboard_reason", "value": "用于把剪贴板中的 SQL 语句或数据库连接串粘贴到编辑器与连接表单；仅在你主动粘贴时读取，不后台读取" },
+    { "name": "code_memory_reason", "value": "用于在本地运行 Java 数据库驱动引擎，其即时编译与解释器桩需要可写可执行内存；应用不下载、不下发热更新代码" },
+    { "name": "documents_dir_reason", "value": "用于直接读写你保存在「文档」目录中的文件型数据库（如 SQLite、DuckDB）——库文件与其日志、回滚文件需要文件级访问才能保证数据一致" },
+    { "name": "download_dir_reason", "value": "用于直接读写你保存在「下载」目录中的文件型数据库（如 SQLite、DuckDB）——库文件与其日志、回滚文件需要文件级访问才能保证数据一致" },
+    { "name": "desktop_dir_reason", "value": "用于直接读写你保存在「桌面」目录中的文件型数据库（如 SQLite、DuckDB）——库文件与其日志、回滚文件需要文件级访问才能保证数据一致" }
+  ]
+}

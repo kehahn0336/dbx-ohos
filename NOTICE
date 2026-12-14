@@ -1,0 +1,39 @@
+DBX OpenHarmony 移植工程（dbx-ohos）· 归属与修改声明
+=====================================================
+
+一、来源
+  本工程基于开源项目 DBX（https://github.com/t8y2/dbx）二次开发，
+  遵循 Apache License 2.0 许可协议（完整文本见本目录 LICENSE 文件）。
+  DBX 的全部版权归其原作者及贡献者所有。
+
+  对应的上游版本：DBX 0.6.15（以上游 package.json 与 src-tauri/tauri.conf.json
+  的 version 字段为准）。上游后续版本的改动不在本工程范围内。
+
+二、本工程的性质
+  本工程是由社区维护的 OpenHarmony（鸿蒙 PC / 平板）适配工程，
+  非 DBX 官方发布，与原作者及 DBX 项目团队无隶属关系，也不代表其认可或背书。
+  DBX 名称仅用于指明本软件的上游来源。
+
+三、修改说明（Apache License 2.0 §4(b)）
+  与上游相比，本工程包含以下改动，逐条对应 Git 提交记录：
+
+  1. Rust 侧新增 C ABI 桥 `crates/dbx-ohos-ffi`（供鸿蒙 NAPI 模块在构建期链接），
+     并将 `dbx-web` 的入口由 bin 拆分为可注入 HostConfig 的库接口；
+  2. 编译期裁剪：`dbx-web` 以 `default-features = false` 引入，仅保留
+     `sqlite-bundled`（去掉依赖 sidecar 可执行文件的 DuckDB、系统字体枚举、
+     sqlcipher、DynamoDB、MQ 管控台等，原因见 README §5）；
+  3. 前端产物层：对**上游官方发布的前端产物**施加可复现补丁，不重新构建前端；
+     补丁脚本与断言见 `spike/webpatch/`；
+  4. 宿主外壳层（ArkTS）：应用外壳与能力桥接 —— 文件打开/保存、目录选择、
+     外部 SQL 文件读写、剪贴板、设置镜像、窗口控制、外链打开等，
+     用于替代上游依赖桌面运行时（Tauri）的能力；
+  5. 平台适配：公共目录读写权限、内核可执行内存权限、深浅色资源、
+     窗口形态（原生窗口按钮 + 顶栏避让）等。
+
+四、第三方产物
+  `hap/entry/src/main/resources/rawfile/webui.zip` 取自上游官方发布的
+  arm64-browser-static 产物，著作权归上游所有，本工程仅施加可复现补丁。
+  应用运行期按需下载的各数据库驱动（agent / jar）同样归其各自权利人所有。
+
+五、无担保
+  本工程按「原样」提供，不附带任何明示或默示的担保。

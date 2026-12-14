@@ -1,0 +1,34 @@
+{
+  "modelVersion": "7.26.8",
+  "properties": {
+    // HAP 内原生库的压缩等级（fast|standard|ultimate → zip level 1|5|9）。
+    // hvigor 的 MergeProfile 逻辑是 getPropertiesConfigValue("ohos.pack.compressLevel")
+    // && (module.compressNativeLibs = true)，只写这一处即可，不用动 module.json5。
+    // 压缩率参考（同代产物）：后端 .so 约 54%、每个内置 agent .so 约 75%。
+    // ⚠️ MergeProfile 的增量判定没把这个属性算进输入：改完必须清掉
+    //    entry/build/default/intermediates/merge_profile（或 .hvigor）再构建，
+    //    否则会因 UP-TO-DATE 不重写 merged module.json，看起来"属性没生效"。
+    // 代价只有安装时一次解压（~1s），appspawn 的 dlopen 路径不受影响。
+    "ohos.pack.compressLevel": "standard",
+  },
+  "dependencies": {
+  },
+  "execution": {
+    // "analyze": "normal",                     /* Define the build analyze mode. Value: [ "normal" | "advanced" | "ultrafine" | false ]. Default: "normal" */
+    // "daemon": true,                          /* Enable daemon compilation. Value: [ true | false ]. Default: true */
+    // "incremental": true,                     /* Enable incremental compilation. Value: [ true | false ]. Default: true */
+    // "parallel": true,                        /* Enable parallel compilation. Value: [ true | false ]. Default: true */
+    // "typeCheck": false,                      /* Enable typeCheck. Value: [ true | false ]. Default: false */
+    // "optimizationStrategy": "memory"         /* Define the optimization strategy. Value: [ "memory" | "performance" ]. Default: "memory" */
+  },
+  "logging": {
+    // "level": "info"                          /* Define the log level. Value: [ "debug" | "info" | "warn" | "error" ]. Default: "info" */
+  },
+  "debugging": {
+    // "stacktrace": false                      /* Disable stacktrace compilation. Value: [ true | false ]. Default: false */
+  },
+  "nodeOptions": {
+    // "maxOldSpaceSize": 8192                  /* Enable nodeOptions maxOldSpaceSize compilation. Unit M. Used for the daemon process. Default: 8192*/
+    // "exposeGC": true                         /* Enable to trigger garbage collection explicitly. Default: true*/
+  }
+}

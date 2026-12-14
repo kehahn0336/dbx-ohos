@@ -1,0 +1,1328 @@
+{
+  "jres": {
+    "21": {
+      "version": "21.0.12+kerberos.ec.2",
+      "platforms": {
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-jre-21-linux-aarch64.tar.zst",
+          "sha256": "cc00b2639afbc976e5d3a507911df59fe5dfbada29a3e00b96cdbd9c2785be05",
+          "size": 36074543,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-jre-21-linux-x64.tar.zst",
+          "sha256": "f8f7cbae94c68a396525bb5ed88468b07b8a0b4f230a0af960964e088b1e4bba",
+          "size": 36473038,
+          "format": "tar_zstd"
+        },
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-jre-21-macos-aarch64.tar.zst",
+          "sha256": "65289a91a20f6fb22ced89eca90b7aa37b479754fd2a6797f66478c72952bc1f",
+          "size": 33417732,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-jre-21-macos-x64.tar.zst",
+          "sha256": "3e9faf643f1a2ddb4c56912858e0612decba8ff0c96c1a543473ffed20b482f5",
+          "size": 34500176,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-jre-21-windows-aarch64.tar.zst",
+          "sha256": "c356c624c378fe5c2f6526f8df593722145955c13ee69b869c5c821f7f128723",
+          "size": 31975394,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-jre-21-windows-x64.tar.zst",
+          "sha256": "7b28e7a51864fe4a19ab53282a25446a114291c05b9c6161b1f92d4f1414c2f5",
+          "size": 33437691,
+          "format": "tar_zstd"
+        }
+      }
+    }
+  },
+  "drivers": {
+    "access": {
+      "version": "0.1.57",
+      "label": "Microsoft Access",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-access-0.1.57.tar.zst",
+        "sha256": "4443b67dd641a0b568f1f8c3e2d6c42e1cb5013a5733ce16ed9acbfe3d2366af",
+        "size": 17127558,
+        "format": "tar_zstd"
+      }
+    },
+    "bigquery": {
+      "version": "0.1.61",
+      "label": "Google BigQuery",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": true,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-bigquery-0.1.61.tar.zst",
+        "sha256": "ef4ab13c15d841c2f2123d958f6c14c6eda6534ac025a83c345bd62c134e707b",
+        "size": 724100,
+        "format": "tar_zstd"
+      }
+    },
+    "cache": {
+      "version": "0.1.5",
+      "label": "InterSystems Caché",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cache-0.1.5.tar.zst",
+        "sha256": "a9bb544bde49df99df7e32b0f1e1e44e46da6c77871c2bb189d260eff850cd05",
+        "size": 2809433,
+        "format": "tar_zstd"
+      }
+    },
+    "dameng": {
+      "version": "0.1.69",
+      "label": "达梦 DM8",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-dameng-0.1.69.tar.zst",
+        "sha256": "658d93f69c3283bca8639096b4e1c1d477333b3bd06160d16bcba4c0e10f4b6b",
+        "size": 2362694,
+        "format": "tar_zstd"
+      }
+    },
+    "databend": {
+      "version": "0.1.48",
+      "label": "Databend",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-databend-0.1.48.tar.zst",
+        "sha256": "758003ad1977ca75d5f72f8cf0c80f9dd7b09a5770bb9d9e666e944f5b159d7a",
+        "size": 7142483,
+        "format": "tar_zstd"
+      }
+    },
+    "databricks": {
+      "version": "0.1.55",
+      "label": "Databricks SQL",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-databricks-0.1.55.tar.zst",
+        "sha256": "c949f87a997c8762a825571b49f3e08fd6a0a8f0b0598feee3435e45b6992ef1",
+        "size": 34457906,
+        "format": "tar_zstd"
+      }
+    },
+    "db2": {
+      "version": "0.1.61",
+      "label": "IBM DB2",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-db2-0.1.61.tar.zst",
+        "sha256": "9806f0e6d019578257372ff5268f34b4b47d9299b816c63e2712e07c2abe8cd4",
+        "size": 6825326,
+        "format": "tar_zstd"
+      }
+    },
+    "exasol": {
+      "version": "0.1.55",
+      "label": "Exasol",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-exasol-0.1.55.tar.zst",
+        "sha256": "41895d529089e7b95396f845adbb59e043fcf27a0ad1abe67f6757f913e8954c",
+        "size": 8983413,
+        "format": "tar_zstd"
+      }
+    },
+    "firebird": {
+      "version": "0.1.56",
+      "label": "Firebird",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-firebird-0.1.56.tar.zst",
+        "sha256": "443c1e1faa5ae6c2ae63036da18eb928bd07e6704bd42adc1c991764f0c8d3db",
+        "size": 2149476,
+        "format": "tar_zstd"
+      }
+    },
+    "gbase8a": {
+      "version": "0.1.55",
+      "label": "GBase 8a",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-gbase8a-0.1.55.tar.zst",
+        "sha256": "5d2875ae718e359c83ddd58a16bfb4b218f9017527c73fe88fd56fe42a668bb3",
+        "size": 1528896,
+        "format": "tar_zstd"
+      }
+    },
+    "gbase8s": {
+      "version": "0.1.50",
+      "label": "GBase 8s",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-gbase8s-0.1.50.tar.zst",
+        "sha256": "2dfa6f6bcd02a0769b99171d0fd8c06729af965743cead080332165418347dd0",
+        "size": 3622045,
+        "format": "tar_zstd"
+      }
+    },
+    "goldendb": {
+      "version": "0.1.60",
+      "label": "GoldenDB",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-goldendb-0.1.60.tar.zst",
+        "sha256": "4e7b7449feea600e34898e885ae7519593242d1d96c1609de163489e8c571fb4",
+        "size": 4885402,
+        "format": "tar_zstd"
+      }
+    },
+    "h2": {
+      "version": "0.1.61",
+      "label": "H2",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-h2-0.1.61.tar.zst",
+        "sha256": "48fce9a3bc955ee460c816ee173f6978e602e43b0d3255e0ff9920435a66e8c2",
+        "size": 7932086,
+        "format": "tar_zstd"
+      }
+    },
+    "h2-legacy": {
+      "version": "0.1.30",
+      "label": "H2 2.1 Legacy",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-h2-legacy-0.1.30.tar.zst",
+        "sha256": "f864be40efe5e7349738c496139538f5381deb128c46dccd95ff23c2b032dbb8",
+        "size": 7932693,
+        "format": "tar_zstd"
+      }
+    },
+    "highgo": {
+      "version": "0.1.58",
+      "label": "瀚高 HighGo",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-highgo-0.1.58.tar.zst",
+        "sha256": "9bc5aff31e77ffb83a47bce464820834ff7629ba7fc98ddabaa7175aa464d8d2",
+        "size": 1692227,
+        "format": "tar_zstd"
+      }
+    },
+    "ignite": {
+      "version": "0.1.13",
+      "label": "Apache Ignite",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-ignite-0.1.13.tar.zst",
+        "sha256": "bc9b8af3cf29cdc42dadd8e2ffc08bc5d444f5efdb8c43df962e59825f417e55",
+        "size": 13940981,
+        "format": "tar_zstd"
+      }
+    },
+    "ignite3": {
+      "version": "0.1.13",
+      "label": "Apache Ignite 3",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-ignite3-0.1.13.tar.zst",
+        "sha256": "93d7500598371f2856e64881f93e33e0ee378f88f05f97e057726ed22a8d09de",
+        "size": 13778218,
+        "format": "tar_zstd"
+      }
+    },
+    "informix": {
+      "version": "0.1.61",
+      "label": "IBM Informix",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-informix-0.1.61.tar.zst",
+        "sha256": "118968f13ebcefd95885666298b263305951bc9a4f17d443af012460c8c21283",
+        "size": 2124637,
+        "format": "tar_zstd"
+      }
+    },
+    "iris": {
+      "version": "0.1.54",
+      "label": "IRIS",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iris-0.1.54.tar.zst",
+        "sha256": "2bcd3b21e86946d4112f24ce3e7bb5155120f4c0229c750e679c91e6567e2835",
+        "size": 1269534,
+        "format": "tar_zstd"
+      }
+    },
+    "kafka": {
+      "version": "0.1.14",
+      "label": "Apache Kafka",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kafka-0.1.14.tar.zst",
+        "sha256": "8a8738038ef0146becbb3a6cc900b4d47859f453cb5382d2e386f59eb04d1ce6",
+        "size": 22509885,
+        "format": "tar_zstd"
+      }
+    },
+    "kylin": {
+      "version": "0.1.60",
+      "label": "Apache Kylin",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kylin-0.1.60.tar.zst",
+        "sha256": "78cbb6a0ae0800f99984b03c908eb5a43c5793eab6105c9bd648448c1be73fa5",
+        "size": 18580731,
+        "format": "tar_zstd"
+      }
+    },
+    "mongodb": {
+      "version": "0.1.63",
+      "label": "MongoDB (Legacy)",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-mongodb-0.1.63.tar.zst",
+        "sha256": "fdef86f10b644229e6a94a2198b52291b4c2c032697ae17fc31aa5fff7fa1e60",
+        "size": 2390056,
+        "format": "tar_zstd"
+      }
+    },
+    "oceanbase-oracle": {
+      "version": "0.1.57",
+      "label": "OceanBase Oracle Mode",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oceanbase-oracle-0.1.57.tar.zst",
+        "sha256": "ae6a02bb086faa94c0ab8465a5355b71e0ce6f739e380e8559526bd33f5b635f",
+        "size": 1831555,
+        "format": "tar_zstd"
+      }
+    },
+    "oscar": {
+      "version": "0.1.35",
+      "label": "神通 OSCAR",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oscar-0.1.35.tar.zst",
+        "sha256": "7a6357bab98682cba8d1bb09e1e9545b76dcbe2abd2aeba36361d24f7d858433",
+        "size": 4214364,
+        "format": "tar_zstd"
+      }
+    },
+    "saphana": {
+      "version": "0.1.56",
+      "label": "SAP HANA",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-saphana-0.1.56.tar.zst",
+        "sha256": "f771548404c842435df90089301707b094529efeaa6a2e3c637b4af5f8e259ba",
+        "size": 2094491,
+        "format": "tar_zstd"
+      }
+    },
+    "snowflake": {
+      "version": "0.1.60",
+      "label": "Snowflake",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-snowflake-0.1.60.tar.zst",
+        "sha256": "b6a820cf8e0739a9a0bf609e3defd4d55db09189ed60d9e76f9f37494d226035",
+        "size": 71231223,
+        "format": "tar_zstd"
+      }
+    },
+    "spanner": {
+      "version": "0.1.13",
+      "label": "Google Cloud Spanner",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-spanner-0.1.13.tar.zst",
+        "sha256": "0dda118cf1ef188067f986f191508da1ba7a199c0aeedbfbe0607f19e60e1215",
+        "size": 57415309,
+        "format": "tar_zstd"
+      }
+    },
+    "spark": {
+      "version": "0.1.32",
+      "label": "Apache Spark",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-spark-0.1.32.tar.zst",
+        "sha256": "c0e7016c7535dca5f71d9d1524fe9ca0f61fe6c00eff25c6accfe3f639d5bb25",
+        "size": 37373671,
+        "format": "tar_zstd"
+      }
+    },
+    "sqlserver-legacy": {
+      "version": "0.1.33",
+      "label": "SQL Server legacy compatibility component",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-sqlserver-legacy-0.1.33.tar.zst",
+        "sha256": "3fda3e4d1104a0105e55f41ebc54d5469a695a2c23d9f50b320f7bba2e6d138c",
+        "size": 9364048,
+        "format": "tar_zstd"
+      }
+    },
+    "sundb": {
+      "version": "0.1.60",
+      "label": "SunDB",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": true,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-sundb-0.1.60.tar.zst",
+        "sha256": "a865f0c2d5832d9e57115150ca653cd347105ed20931aef800b57ec0dec81580",
+        "size": 730059,
+        "format": "tar_zstd"
+      }
+    },
+    "teradata": {
+      "version": "0.1.55",
+      "label": "Teradata",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-teradata-0.1.55.tar.zst",
+        "sha256": "3734d00463951fc2ecc0528391dafe344aa89c04045e4a1afab5f27c1379b3ca",
+        "size": 1929700,
+        "format": "tar_zstd"
+      }
+    },
+    "trino": {
+      "version": "0.1.60",
+      "label": "Trino (Presto)",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-trino-0.1.60.tar.zst",
+        "sha256": "384bc85a88c58d292c4834b720806f0c4d1c920f8a0303bd3106a94ca68ee4f0",
+        "size": 12243955,
+        "format": "tar_zstd"
+      }
+    },
+    "uxdb": {
+      "version": "0.1.27",
+      "label": "UXDB",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-uxdb-0.1.27.tar.zst",
+        "sha256": "c43c1f880bcd37e2ce592b4e7d22c240f406983b70c1460978ccca186ea23cc4",
+        "size": 1551326,
+        "format": "tar_zstd"
+      }
+    },
+    "vertica": {
+      "version": "0.1.55",
+      "label": "Vertica",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vertica-0.1.55.tar.zst",
+        "sha256": "999b559c61e101cb00a05911d69af6467354d9a9f4a7cc558e9186e321f22bbe",
+        "size": 2313959,
+        "format": "tar_zstd"
+      }
+    },
+    "yashandb": {
+      "version": "0.1.56",
+      "label": "崖山 YashanDB",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-yashandb-0.1.56.tar.zst",
+        "sha256": "4ab344df9e5e54137945bcb06f372561c6dd7319b3308c82ff0bfda29123ebac",
+        "size": 1180136,
+        "format": "tar_zstd"
+      }
+    },
+    "oracle": {
+      "version": "0.1.62",
+      "label": "oracle",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oracle-0.1.62-macos-aarch64.tar.zst",
+          "sha256": "4bd9aeb6d501e21f4469c58ce864c8d1f16c348920138b3b6734deadde8ece04",
+          "size": 2614232,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oracle-0.1.62-macos-x64.tar.zst",
+          "sha256": "6938fc2ac90e2bef419ae84150a445b158090b749675e420ef4e19ac0d7cbcb3",
+          "size": 2671173,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oracle-0.1.62-linux-aarch64.tar.zst",
+          "sha256": "cd4aef971ecf085aee6ba7bf9325d41110b1b2b6ec4b016d291841b179bdb861",
+          "size": 2348962,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oracle-0.1.62-linux-x64.tar.zst",
+          "sha256": "8961f7d50f64306298b78d496ec86a0432aff49a1988b65ed2804c6ecc243246",
+          "size": 2596573,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oracle-0.1.62-windows-aarch64.tar.zst",
+          "sha256": "75d1e4cd1310f7d128090e92a22a4d15360aafa7b708bfe54fb3c9ece526646a",
+          "size": 2388020,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oracle-0.1.62-windows-x64.tar.zst",
+          "sha256": "cb805e31b106c8011099bbe135cbe0360c082f4fa935d1e0a2d0954e6a296111",
+          "size": 2644260,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-oracle-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "xugu": {
+      "version": "0.1.45",
+      "label": "虚谷 XuguDB",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-xugu-0.1.45-macos-aarch64.tar.zst",
+          "sha256": "6692ccca6289449467007a9b089a9d26b3af6283c3fe6e338e0e50a065f58168",
+          "size": 1159336,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-xugu-0.1.45-macos-x64.tar.zst",
+          "sha256": "65451b40f55efad5951b9a1be3899bf34f0fce25c9f6bdc9409f16c8a7494e97",
+          "size": 1224665,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-xugu-0.1.45-linux-aarch64.tar.zst",
+          "sha256": "4e336e97bab2d2c4a8000daf7e32787e2600021996639975acd34b5a71118c93",
+          "size": 1058083,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-xugu-0.1.45-linux-x64.tar.zst",
+          "sha256": "b5c280de30c9e09a4116d9ed5188570e3f0b7a94c5a71e0a300e75972e52d1f1",
+          "size": 1176493,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-xugu-0.1.45-windows-aarch64.tar.zst",
+          "sha256": "84c94922a87b5e4248e4965b2f9fedf7e794885d6b09253d1964a70325b761a9",
+          "size": 1091083,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-xugu-0.1.45-windows-x64.tar.zst",
+          "sha256": "8cf5f4be17041df7306b59b89bbaefaf1c7f0fbf990ae96682dcc44bc356e55a",
+          "size": 1213832,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-xugu-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "kingbase": {
+      "version": "0.1.58",
+      "label": "金仓KingbaseES",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kingbase-0.1.58-macos-aarch64.tar.zst",
+          "sha256": "7eba0331f0a1ed4149c2e32d7bc563eb207ae54a4c466e1b54c4aaec64dd632e",
+          "size": 1764266,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kingbase-0.1.58-macos-x64.tar.zst",
+          "sha256": "50223d31b3534a95d1ee83e39cc3d55a5fd19eed38b0f51f342b8985065faf29",
+          "size": 1896989,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kingbase-0.1.58-linux-aarch64.tar.zst",
+          "sha256": "f1b332330073aa63cbcf1a3efef651aae1ab45b85db2dffd422f53a2a76037e1",
+          "size": 1627156,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kingbase-0.1.58-linux-x64.tar.zst",
+          "sha256": "9cf4402b14256e7eec673a485b1b06dc05cb246aebb7928b9c1dc2cad6718b0b",
+          "size": 1835302,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kingbase-0.1.58-windows-aarch64.tar.zst",
+          "sha256": "5961ee401c6e01e2df521ccb5c42cc652a8b5175316e872736e8f6e3b42439a3",
+          "size": 1663897,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kingbase-0.1.58-windows-x64.tar.zst",
+          "sha256": "6a2c6b39878a0351ec43f3327fc5873c5c2a860b3bd48d2763622c95f4936ae8",
+          "size": 1879280,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-kingbase-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "vastbase": {
+      "version": "0.1.50",
+      "label": "Vastbase",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vastbase-0.1.50-macos-aarch64.tar.zst",
+          "sha256": "370dfe8a89d75466945d7b60282ec6705462ecc1a5992fe588f3c5673c1414d3",
+          "size": 2135659,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vastbase-0.1.50-macos-x64.tar.zst",
+          "sha256": "306b63016d5c4122c9b0b1f8812cfda8c43196c4ffe834f34924711fdd6f1792",
+          "size": 2291424,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vastbase-0.1.50-linux-aarch64.tar.zst",
+          "sha256": "7eced1b44ba60cd743e0f502c6b6e1a878da90397dcecb5087e2de149f481c82",
+          "size": 2054133,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vastbase-0.1.50-linux-x64.tar.zst",
+          "sha256": "de5ef4d692f45bd7635150212f3e3a1d298c28c4d88c3ea8d58fd2fefe601f29",
+          "size": 2257917,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vastbase-0.1.50-windows-aarch64.tar.zst",
+          "sha256": "f13cae24dd2ad88b5c3e78c103497287ddd6203e9a6d5d6d16f3474d1289e86b",
+          "size": 2085550,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vastbase-0.1.50-windows-x64.tar.zst",
+          "sha256": "1e57131c3e8fa8d306463f7d50fb703f4df7eeb320cba98ff1c651906b387aca",
+          "size": 2317705,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-vastbase-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "neo4j": {
+      "version": "0.1.48",
+      "label": "Neo4j",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-neo4j-0.1.48-macos-aarch64.tar.zst",
+          "sha256": "9c324bc79cc15fa5ada6710b67511ac23d4642679824c36dc059d0594841e251",
+          "size": 1943157,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-neo4j-0.1.48-macos-x64.tar.zst",
+          "sha256": "d7775c45bcdf0d22a82fb95629271a152b186f658507d25568adec58b54677cd",
+          "size": 2126241,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-neo4j-0.1.48-linux-aarch64.tar.zst",
+          "sha256": "4f2f5ae3f4a47d7add6f11e321758c90cafa415e36af35118627fa0aa76cef7f",
+          "size": 1856083,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-neo4j-0.1.48-linux-x64.tar.zst",
+          "sha256": "3c7c2137d21103e184bb0e962ab1aad09bb9dbe0a174d09887463851120b724f",
+          "size": 2083389,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-neo4j-0.1.48-windows-aarch64.tar.zst",
+          "sha256": "9b22c666480a5512b9ae6e70ed9f31a035a58260cb64de65521d70cc7f68ec72",
+          "size": 1892576,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-neo4j-0.1.48-windows-x64.tar.zst",
+          "sha256": "b97e415790fb3d2c6b89a14730058b935ee574f2df36528045f307a6b03ec0d5",
+          "size": 2147745,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-neo4j-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "iotdb": {
+      "version": "0.1.41",
+      "label": "Apache IoTDB",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iotdb-0.1.41-macos-aarch64.tar.zst",
+          "sha256": "8357a46ddcf55cc4e76c01454fbf14916097678348f904295f63f8327446161d",
+          "size": 2118729,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iotdb-0.1.41-macos-x64.tar.zst",
+          "sha256": "2de88af174109821e289dfa70984f0ca96f31d08fd52853f4e7002415b820bac",
+          "size": 2309678,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iotdb-0.1.41-linux-aarch64.tar.zst",
+          "sha256": "a976d0c5579f5f8c53fc4279c7700b739e26397c2c3aa4859ec5832f690a9ab2",
+          "size": 2043415,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iotdb-0.1.41-linux-x64.tar.zst",
+          "sha256": "fa3203c7316318011472825a4635c45debf8350212ca198119921c3d73db3e46",
+          "size": 2287128,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iotdb-0.1.41-windows-aarch64.tar.zst",
+          "sha256": "66e8e687b345920ea58d08c33edcd077d5d62e0869bfe920c5cae4cc1985c667",
+          "size": 2064693,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iotdb-0.1.41-windows-x64.tar.zst",
+          "sha256": "f8eae6c7c5ac6ae38f191554f08a3971daa97e5c1202377aea6a13714404fc9f",
+          "size": 2336237,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-iotdb-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "duckdb": {
+      "version": "0.1.19",
+      "label": "DuckDB",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-duckdb-0.1.19-macos-aarch64.tar.zst",
+          "sha256": "e43ce9a169bc0dc59327d9dd952d1fbde2fec8ae1fbe6cf173260855b7e2d129",
+          "size": 6626438,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-duckdb-0.1.19-macos-x64.tar.zst",
+          "sha256": "04294afef2da49b01316d68a81aac5af7930da5274e406bf5e38e8dfd455beb3",
+          "size": 7586828,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-duckdb-0.1.19-linux-aarch64.tar.zst",
+          "sha256": "454a97429635f31fa9826420e14255567e0d583b41ea57ddf3d1d9fefd6fb132",
+          "size": 6380702,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-duckdb-0.1.19-linux-x64.tar.zst",
+          "sha256": "953f53626734beff2134e9aa2648db11bc07d58aedde6a805ca0e741ea94801b",
+          "size": 6869494,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-duckdb-0.1.19-windows-aarch64.tar.zst",
+          "sha256": "63ae2103f72d5f31eea1c0c35c2504362894de2ce1aa479450898df4c12e8d92",
+          "size": 6838559,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-duckdb-0.1.19-windows-x64.tar.zst",
+          "sha256": "e0cdd224d0b6bbacb5a68e72d806e74a5b8d5b55b4cd13ae79aedfe60e4a667c",
+          "size": 6536382,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-duckdb-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "sqlite-worker": {
+      "version": "0.1.3",
+      "label": "SQLite SSH Worker",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-sqlite-worker-0.1.3-linux-aarch64.tar.zst",
+          "sha256": "23fd30880b514b05362442ef4743cb02f57242df6fac687e6b00211a01026adc",
+          "size": 1268535,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-sqlite-worker-0.1.3-linux-x64.tar.zst",
+          "sha256": "8c4432cc33bfb48e7c1e29a62786af5ec8a14e15da15523cf8ff68c5e56fd426",
+          "size": 1320589,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-sqlite-worker-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "rabbitmq": {
+      "version": "0.1.11",
+      "label": "RabbitMQ",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rabbitmq-0.1.11-macos-aarch64.tar.zst",
+          "sha256": "b317e5acadc7d7f00d64aa363075fde9354cd4eef64898a0e564781a63101808",
+          "size": 2048047,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rabbitmq-0.1.11-macos-x64.tar.zst",
+          "sha256": "9bccd9b9456e415581cc3f918c91ee3fa41665eee773e7cfd0677e9d752c3435",
+          "size": 2221696,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rabbitmq-0.1.11-linux-aarch64.tar.zst",
+          "sha256": "f31608fa1dbf7806012701fe5e88cc869055d31392359560c98fd1d135e242f7",
+          "size": 1966858,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rabbitmq-0.1.11-linux-x64.tar.zst",
+          "sha256": "b51198ec520d6a666a619a9451d65c4ba7a296305c9678ace0f5e74ad687b3da",
+          "size": 2187553,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rabbitmq-0.1.11-windows-aarch64.tar.zst",
+          "sha256": "1e1277f0df39156e86091bda06c50d3764b17f983715e2a41b89ae358ac55348",
+          "size": 1985724,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rabbitmq-0.1.11-windows-x64.tar.zst",
+          "sha256": "a3866fbf32fe266854165c770d4e654726c036bd16f575c112159450bf935593",
+          "size": 2155770,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rabbitmq-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "rocketmq": {
+      "version": "0.1.13",
+      "label": "Apache RocketMQ",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rocketmq-0.1.13-macos-aarch64.tar.zst",
+          "sha256": "4ceb71c88553e56c67fc3feebbf1f0b96da35c3ad1f1acb920546ac297c4d956",
+          "size": 1786362,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rocketmq-0.1.13-macos-x64.tar.zst",
+          "sha256": "9ca4ce2b27e6b8588d56b6490db180fafe2baa9e7f35bb1b11f645ea286c9b2a",
+          "size": 1936680,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rocketmq-0.1.13-linux-aarch64.tar.zst",
+          "sha256": "6c2bb2b3b6476700b416ff9334ee1646f4e7c09e14fc3d6acb3d7ab7b7af78cf",
+          "size": 1712804,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rocketmq-0.1.13-linux-x64.tar.zst",
+          "sha256": "6ce7d133ff240789c616bdf33601058d7dcd6d36d6014c4b2ff644f8d7c7e37a",
+          "size": 1901458,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rocketmq-0.1.13-windows-aarch64.tar.zst",
+          "sha256": "e4db83a47d8751ffcf8c3b0e553a14334148cb9e3c8f97d7badc121ad5bbaf5d",
+          "size": 1752355,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rocketmq-0.1.13-windows-x64.tar.zst",
+          "sha256": "4d4d7f969e09cf3bfec2d328e8090dca1863c99f6d17a88f60ec5ee261a78aef",
+          "size": 1969961,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-rocketmq-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "zookeeper": {
+      "version": "0.1.31",
+      "label": "Apache ZooKeeper",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-zookeeper-0.1.31-macos-aarch64.tar.zst",
+          "sha256": "2bda8636d112675adad81e6bd880ad81479b52ad875151216a7b02f73986a14f",
+          "size": 1927425,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-zookeeper-0.1.31-macos-x64.tar.zst",
+          "sha256": "fe7cb2f7fcae0843209d944de006b5b8b7a0ddd37472ee780969bb5b1f439c7b",
+          "size": 2106524,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-zookeeper-0.1.31-linux-aarch64.tar.zst",
+          "sha256": "7cfad82c1ecfc309fc49e793014964fc367cd71ca91d7495c1aab40067180fe0",
+          "size": 1853504,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-zookeeper-0.1.31-linux-x64.tar.zst",
+          "sha256": "990192f91e8f0e093a8522e6c1d230e0de02d52c8d977f26a549a7b375b2913d",
+          "size": 2075896,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-zookeeper-0.1.31-windows-aarch64.tar.zst",
+          "sha256": "fe6d4151cbb12b1441d0d94503daf5ff01506a92c45af02c0e1eba540b2ed083",
+          "size": 1876651,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-zookeeper-0.1.31-windows-x64.tar.zst",
+          "sha256": "093aaba8c6fa07d876eb5eb890c8afe3dc8d299087dd8e211bda48298e7eed6d",
+          "size": 2124456,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-zookeeper-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "cassandra": {
+      "version": "0.1.49",
+      "label": "Apache Cassandra",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cassandra-0.1.49-macos-aarch64.tar.zst",
+          "sha256": "863f37225bc1c9842cd7dad3c9f42492f1f889897adf6f5db2104671f67093ee",
+          "size": 2716410,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cassandra-0.1.49-macos-x64.tar.zst",
+          "sha256": "e51b00482a53d2cf0c17238fb2765db74d417dbf138e4c4412863bb5313fa035",
+          "size": 2943627,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cassandra-0.1.49-linux-aarch64.tar.zst",
+          "sha256": "4bc3850cd713b266893991c9c773d613086695c477e96345d07f468b29ab030a",
+          "size": 2599875,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cassandra-0.1.49-linux-x64.tar.zst",
+          "sha256": "42f65536acca9a14833828daa76f3e54c335804a4fde15e15bd390be7b29905e",
+          "size": 2891812,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cassandra-0.1.49-windows-aarch64.tar.zst",
+          "sha256": "9f800e3de18819ced4e8323e67637125002839b8d3781fe1d1a0291a71e14a5d",
+          "size": 2635687,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cassandra-0.1.49-windows-x64.tar.zst",
+          "sha256": "d2e98bef83eff8069add4e827446e0383f698359b007989bc651988d3e63f787",
+          "size": 2967313,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-cassandra-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "hive": {
+      "version": "0.1.55",
+      "label": "Apache Hive",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-hive-0.1.55-macos-aarch64.tar.zst",
+          "sha256": "86a03983eb16186f9937c25bb439382d98878177e3d7ce48dabf6aa7f99d2967",
+          "size": 2905098,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-hive-0.1.55-macos-x64.tar.zst",
+          "sha256": "30199c3ed49cbd61a7a3ca09d9dc0eb383c4097b547658da82b92f6956e17c43",
+          "size": 3127276,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-hive-0.1.55-linux-aarch64.tar.zst",
+          "sha256": "896bce3e2707c51a315e73a5e04586e5ee8d990dc3e7580bc95ed0482a854daa",
+          "size": 2779172,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-hive-0.1.55-linux-x64.tar.zst",
+          "sha256": "a62f940714f6f7a300072958e066c78cd26169c2f255b218a75472f91090989f",
+          "size": 3070962,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-hive-0.1.55-windows-aarch64.tar.zst",
+          "sha256": "3b2b2d786a1e3617216f4c2275afec7770b2248ea5ee31e70fa12403724ae302",
+          "size": 2816641,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-hive-0.1.55-windows-x64.tar.zst",
+          "sha256": "68ea4ed03d62ee307ac5097c91b9505818cb664398fafce4e064daae471c6bb3",
+          "size": 3154840,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-hive-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "argo": {
+      "version": "0.1.0",
+      "label": "星环Argo",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-argo-0.1.0-macos-aarch64.tar.zst",
+          "sha256": "1fe67701fe07a246d83438063217b176246e1a477a63a807aa3d16ce37c1dcdf",
+          "size": 2904741,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-argo-0.1.0-macos-x64.tar.zst",
+          "sha256": "b5610287ad6551811391e1eeadb16fd4a3a62505abbce76e62c5a3ef8c770a8e",
+          "size": 3126551,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-argo-0.1.0-linux-aarch64.tar.zst",
+          "sha256": "ff0fe85aad7fe839365100d6c16777f6c8533d78edfc9d77a49f4233c9f56d5d",
+          "size": 2778767,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-argo-0.1.0-linux-x64.tar.zst",
+          "sha256": "a5eb47c470bac1e3538f08f6a7c0454efb12ada759c1813e999dea6aa1d85f1f",
+          "size": 3070781,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-argo-0.1.0-windows-aarch64.tar.zst",
+          "sha256": "21e1b0eae69fa0b779a6c9e5c7ac01b8a1d7d6e8f0708a99e8878b37e6ca8918",
+          "size": 2816247,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-argo-0.1.0-windows-x64.tar.zst",
+          "sha256": "dfae6192b7a389dd1e85938dbc4875d28874da1ec7024319559803bc78c3e695",
+          "size": 3154784,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-argo-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "tdengine": {
+      "version": "0.1.49",
+      "label": "TDengine",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-tdengine-0.1.49-macos-aarch64.tar.zst",
+          "sha256": "a5bfba3d08d56cf746f9c1e6bdb0cb35ee1691b10aa82ea0a5d057952d7301df",
+          "size": 1145880,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-tdengine-0.1.49-macos-x64.tar.zst",
+          "sha256": "60aaae23925a47176b7dcd63e939e6ea784ca669f95290175e14db917b499fe8",
+          "size": 1219652,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-tdengine-0.1.49-linux-aarch64.tar.zst",
+          "sha256": "f1738a899bd33d73c25b0a0c4155415b44f4a13127270c02e8dd9052d74326eb",
+          "size": 1260913,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-tdengine-0.1.49-linux-x64.tar.zst",
+          "sha256": "d9b7061364b1bc9c6e1f324ea33511215d2efd4aa48711e299728cbf8458c7e3",
+          "size": 1322745,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-tdengine-0.1.49-windows-aarch64.tar.zst",
+          "sha256": "4c8ae6c46717abf447c048596aff27270e95391012010eca888dd39bc0453e8b",
+          "size": 1100109,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-tdengine-0.1.49-windows-x64.tar.zst",
+          "sha256": "5292712a86fe58645ea5390f4e42ca22fef7fa5bca2838c98d600fe27288555f",
+          "size": 1112045,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-tdengine-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "etcd": {
+      "version": "0.1.43",
+      "label": "etcd",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd-0.1.43-macos-aarch64.tar.zst",
+          "sha256": "ede922d9692b0ed6cd1a6fa4aa71d64d835f401c08de75b2837ad9d9819fa3e8",
+          "size": 4016908,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd-0.1.43-macos-x64.tar.zst",
+          "sha256": "feb61a683fc029fcd01ce46553a821e9e14c41a040b764225cbb48b29e8cd0cb",
+          "size": 4367237,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd-0.1.43-linux-aarch64.tar.zst",
+          "sha256": "57c2825682c3ba57b7d10085653ff5f412fbc2f58d6ffd90a23bfdd0784c55a2",
+          "size": 3818824,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd-0.1.43-linux-x64.tar.zst",
+          "sha256": "4ee1f66a41d17534886054d27f8995f5c292f99da7911f34f2561f2bc2b83aed",
+          "size": 4270675,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd-0.1.43-windows-aarch64.tar.zst",
+          "sha256": "d1fcfb1606e0b453242a90ab6f62a7606448cefe929bb62e19647f7fe3dd451d",
+          "size": 3869442,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd-0.1.43-windows-x64.tar.zst",
+          "sha256": "b186d9a437d21e17ac398199e65981884c279fb6879c4c6513b406475349d2d8",
+          "size": 4392108,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    },
+    "etcd2": {
+      "version": "0.1.1",
+      "label": "etcd 2.x (v2 API)",
+      "min_app_version": "0.6.14",
+      "jre": "21",
+      "external_driver_required": false,
+      "native": {
+        "macos-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd2-0.1.1-macos-aarch64.tar.zst",
+          "sha256": "0eb573a7139551554cce2cd212a163d0416d66f52eb806f27174a9b5e6761576",
+          "size": 2055361,
+          "format": "tar_zstd"
+        },
+        "macos-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd2-0.1.1-macos-x64.tar.zst",
+          "sha256": "ba7ae9caf772cdbd159bee8f97590515ae7ccb3dd3d8d5362f01b14c4f6ddcb5",
+          "size": 2236656,
+          "format": "tar_zstd"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd2-0.1.1-linux-aarch64.tar.zst",
+          "sha256": "eb079dc2ca5b85396a5ff39aea70322339f4cec926cdb1853edcb40222223b2f",
+          "size": 1972863,
+          "format": "tar_zstd"
+        },
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd2-0.1.1-linux-x64.tar.zst",
+          "sha256": "96b175cf356c9fadcb8878777224376d0ed86957a93ae33afa0def04fc149f67",
+          "size": 2200869,
+          "format": "tar_zstd"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd2-0.1.1-windows-aarch64.tar.zst",
+          "sha256": "cabeb66e3579e844cee3d710f608c5f74e4fbaa6d5267424dbb12da6aab8fbc8",
+          "size": 1993810,
+          "format": "tar_zstd"
+        },
+        "windows-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd2-0.1.1-windows-x64.tar.zst",
+          "sha256": "75f6f956c9ed7f3b14eaf82388142a4e70bb61ae7a867e088b7cc0d8112cb947",
+          "size": 2249246,
+          "format": "tar_zstd"
+        }
+      },
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.112/dbx-agent-etcd2-legacy-placeholder.jar",
+        "sha256": "",
+        "size": 0
+      }
+    }
+  }
+}

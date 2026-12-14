@@ -1,0 +1,69 @@
+{
+  "app": {
+    "products": [
+      {
+        "name": "default",
+        "targetSdkVersion": "6.0.2(22)",
+        "compatibleSdkVersion": "6.0.2(22)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        },
+        "signingConfig": "default"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/path/to/your/debug.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "REPLACE_WITH_ENCRYPTED_PASSWORD",
+          "profile": "/path/to/your/debug.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/path/to/your/debug.p12",
+          "storePassword": "REPLACE_WITH_ENCRYPTED_PASSWORD"
+        }
+      },
+      {
+        "name": "release",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/path/to/your/release-chain.cer",
+          "keyAlias": "releasekey",
+          "keyPassword": "REPLACE_WITH_ENCRYPTED_PASSWORD",
+          "profile": "/path/to/your/release.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/path/to/your/release.p12",
+          "storePassword": "REPLACE_WITH_ENCRYPTED_PASSWORD"
+        }
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,255 @@
+diff --git a/crates/dbx-drivers/src/db/duckdb_worker_process.rs b/crates/dbx-drivers/src/db/duckdb_worker_process.rs
+index 7e26d088a0..4666760eed 100644
+--- a/crates/dbx-drivers/src/db/duckdb_worker_process.rs
++++ b/crates/dbx-drivers/src/db/duckdb_worker_process.rs
+@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+ use std::time::Duration;
+ 
+-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+-use tokio::process::{Child, ChildStdin};
++use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
++use tokio::process::Child;
+ use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -38,6 +38,78 @@ const DEFAULT_WORKER_START_WAIT: Duration = Duration::from_secs(5);
+ /// adds latency without improving the outcome.
+ const WORKER_INTERRUPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+ pub const DUCKDB_DRIVER_PATH_ENV: &str = "DBX_DUCKDB_DRIVER_PATH";
++
++/// OHOS-PATCH(0006) —— 鸿蒙上 duckdb worker 不是"可执行文件"。
++///
++/// 沙箱禁止 `execve` 外来 ELF（BinSec 二进制管控），所以 worker 以 HAP `libs/`
++/// 里的 cdylib 形态存在，由 appspawn 的 native child process `dlopen` 后调用它
++/// 导出的 `Main`。入口串沿用 `agent_driver` 的约定：`<lib 文件名>:Main`。
++///
++/// 注意：这条路径**不是**通用 agent 通道（`AgentLaunchSpec` → `spawn_agent_io`），
++/// 因此 `.so` 丢进 `libs/` 不会自动生效，必须在 `resolve_duckdb_driver_command()`
++/// 与 `new_unconnected_with_timeouts()` 两处改道。见 `docs/OHOS-NCP-NOTES.md` §8.6。
++#[cfg(target_env = "ohos")]
++pub const DUCKDB_WORKER_NCP_LIB: &str = "libdbx_agent_duckdb.so";
++
++/// 取 duckdb worker 的 NCP 入口串（`<lib>:Main`）。
++///
++/// 库名优先按**实际打包结果**探测（与通用 agent 通道同一套 `libs/` 探测），
++/// 探测不到也照样给约定名 —— 宁可让 appspawn 明确报"找不到库"，
++/// 也不要误报成"驱动未安装"。
++#[cfg(target_env = "ohos")]
++fn duckdb_worker_ncp_entry() -> PathBuf {
++    let library = dbx_driver_agent::agent_manager::ohos_bundled_agent_library("duckdb")
++        .unwrap_or_else(|| DUCKDB_WORKER_NCP_LIB.to_string());
++    PathBuf::from(format!("{library}:Main"))
++}
++
++/// 一个 worker 进程句柄。
++///
++/// 桌面上是 tokio 子进程；鸿蒙上是 appspawn 托管的 native child process ——
++/// 后者没有 `waitpid(2)` 可用（它不是我们的 POSIX 子进程），拆除靠关 socket
++/// 让 agent 读到 EOF 自行退出，必要时再 `KillChildProcess` 强杀。
++enum WorkerChild {
++    Proc(Child),
++    #[cfg(target_env = "ohos")]
++    Ncp(dbx_driver_agent::agent_ncp::NcpChild),
++}
++
++impl WorkerChild {
++    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
++        match self {
++            WorkerChild::Proc(child) => child.wait().await,
++            #[cfg(target_env = "ohos")]
++            WorkerChild::Ncp(ncp) => ncp.wait(),
++        }
++    }
++
++    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
++        match self {
++            WorkerChild::Proc(child) => child.try_wait(),
++            #[cfg(target_env = "ohos")]
++            WorkerChild::Ncp(ncp) => ncp.try_wait(),
++        }
++    }
++
++    fn start_kill(&mut self) -> std::io::Result<()> {
++        match self {
++            WorkerChild::Proc(child) => child.start_kill(),
++            #[cfg(target_env = "ohos")]
++            WorkerChild::Ncp(ncp) => ncp.kill(),
++        }
++    }
++}
++
++/// worker 的 stdin。桌面是 OS 管道，鸿蒙是 socketpair 的一端 —— 统一成
++/// `AsyncWrite`，上层的 `write_all`/`flush` 一字不改。
++type WorkerStdin = Box<dyn AsyncWrite + Unpin + Send + 'static>;
++
++/// 入口串形如 `libdbx_agent_duckdb.so:Main` 时即认为走 native child process。
++fn ncp_entry_of(executable: &Path) -> Option<String> {
++    let text = executable.to_str()?;
++    text.ends_with(":Main").then(|| text.to_string())
++}
++
+ type PendingRequests = Arc<Mutex<HashMap<String, PendingRequest>>>;
+ 
+ #[path = "duckdb_query_sessions.rs"]
+@@ -82,8 +154,8 @@ struct DuckDbWorkerClientInner {
+ 
+ #[derive(Default)]
+ struct WorkerProcessState {
+-    child: Option<Child>,
+-    stdin: Option<ChildStdin>,
++    child: Option<WorkerChild>,
++    stdin: Option<WorkerStdin>,
+     connected: bool,
+     generation: u64,
+ }
+@@ -191,6 +263,24 @@ impl DuckDbWorkerClient {
+         request_timeout: Duration,
+         worker_start_timeout: Duration,
+     ) -> Self {
++        // OHOS：路径参数可能是「驱动管理器下载的二进制」或别处传进来的路径，
++        // 但沙箱里根本 execve 不了（BinSec → EACCES）。这里做一次归一化，
++        // 让 open / open_with_executable* 四个入口全部收敛到 NCP，
++        // 而不是只在 resolve_duckdb_driver_command() 那个入口上改道。
++        #[cfg(target_env = "ohos")]
++        let executable = {
++            let mut executable = executable;
++            if ncp_entry_of(&executable).is_none() {
++                let entry = duckdb_worker_ncp_entry();
++                log::info!(
++                    "[duckdb-worker:ohos-ncp] executable={} 不可 execve，改走 {}",
++                    executable.display(),
++                    entry.display()
++                );
++                executable = entry;
++            }
++            executable
++        };
+         let (process_limiter, process_limit) = duckdb_worker_process_limiter(process_limit);
+         Self {
+             inner: Arc::new(DuckDbWorkerClientInner {
+@@ -676,6 +766,23 @@ impl DuckDbWorkerClient {
+             self.inner.executable.display(),
+             self.inner.executable_args
+         );
++        let (child, stdin, stdout) = self.spawn_worker()?;
++        spawn_stdout_reader(stdout, self.inner.pending.clone(), generation, permit);
++
++        state.child = Some(child);
++        state.stdin = Some(stdin);
++        state.connected = false;
++        Ok(())
++    }
++
++    /// 起一个 worker，返回句柄 + 两条通道。桌面与鸿蒙的唯一分叉点。
++    fn spawn_worker(
++        &self,
++    ) -> Result<(WorkerChild, WorkerStdin, Box<dyn AsyncRead + Unpin + Send>), String> {
++        if let Some(entry) = ncp_entry_of(&self.inner.executable) {
++            return Self::spawn_ncp_worker(&entry);
++        }
++
+         let mut command = crate::process::new_tokio_command(&self.inner.executable);
+         command.args(&self.inner.executable_args);
+         let mut child = command
+@@ -688,12 +795,36 @@ impl DuckDbWorkerClient {
+ 
+         let stdin = child.stdin.take().ok_or("DuckDB worker stdin unavailable")?;
+         let stdout = child.stdout.take().ok_or("DuckDB worker stdout unavailable")?;
+-        spawn_stdout_reader(stdout, self.inner.pending.clone(), generation, permit);
++        Ok((WorkerChild::Proc(child), Box::new(stdin), Box::new(stdout)))
++    }
+ 
+-        state.child = Some(child);
+-        state.stdin = Some(stdin);
+-        state.connected = false;
+-        Ok(())
++    /// 鸿蒙形态：appspawn 起一个同应用身份的 native child process，由它
++    /// `dlopen` HAP `libs/` 里的 cdylib 并调用导出的 `Main`；通道是一对
++    /// socketpair，worker 侧的 shim 把它 `dup2` 到 fd 0/1 ——
++    /// **JSON-RPC 协议一字不改**，只是管道换成了 socket。
++    ///
++    /// 没有 stderr：appspawn 子进程不继承父进程 stdio，只拿到 fdList 里显式
++    /// 传进去的 fd。worker 的诊断信息本来就走 JSON-RPC，因此不影响功能。
++    #[cfg(target_env = "ohos")]
++    fn spawn_ncp_worker(
++        entry: &str,
++    ) -> Result<(WorkerChild, WorkerStdin, Box<dyn AsyncRead + Unpin + Send>), String> {
++        let (ncp, stream) = dbx_driver_agent::agent_ncp::spawn(entry, None)
++            .map_err(|e| format!("Failed to start DuckDB worker (native child process {entry}): {e}"))?;
++        stream
++            .set_nonblocking(true)
++            .map_err(|e| format!("Failed to set DuckDB worker socket non-blocking: {e}"))?;
++        let stream = tokio::net::UnixStream::from_std(stream)
++            .map_err(|e| format!("Failed to attach DuckDB worker socket to the reactor: {e}"))?;
++        let (reader, writer) = stream.into_split();
++        Ok((WorkerChild::Ncp(ncp), Box::new(writer), Box::new(reader)))
++    }
++
++    #[cfg(not(target_env = "ohos"))]
++    fn spawn_ncp_worker(
++        _entry: &str,
++    ) -> Result<(WorkerChild, WorkerStdin, Box<dyn AsyncRead + Unpin + Send>), String> {
++        Err("native child process workers are only supported on OHOS".to_string())
+     }
+ 
+     async fn send_request<T>(
+@@ -788,17 +919,33 @@ impl DuckDbWorkerClient {
+ }
+ 
+ fn resolve_duckdb_driver_command() -> Result<(PathBuf, Vec<OsString>), String> {
+-    if let Some(executable) = std::env::var_os(DUCKDB_DRIVER_PATH_ENV).filter(|value| !value.is_empty()) {
+-        let executable = PathBuf::from(executable);
+-        ensure_duckdb_driver_exists(&executable)?;
+-        return Ok((executable, Vec::new()));
++    // OHOS-PATCH(0006)：这是这条路径的**第一个闸门** —— `open*()` 一进来就在这里
++    // 判定"驱动装没装"。只改 `ensure_started_locked()` 的 spawn 是没有用的：
++    // 请求在更前面就被 `DuckDB driver is not installed` 拒掉，worker 根本没机会起。
++    //
++    // 鸿蒙上 worker 是随包的 cdylib（NCP 入口），无需安装、也不能 execve，
++    // 所以直接把入口串交回去，由 `spawn_worker()` 分流到 native child process。
++    #[cfg(target_env = "ohos")]
++    {
++        Ok((duckdb_worker_ncp_entry(), Vec::new()))
+     }
+ 
+-    Err(format!(
+-        "DuckDB driver is not installed. Please install it from the Driver Manager or set {DUCKDB_DRIVER_PATH_ENV}."
+-    ))
++    #[cfg(not(target_env = "ohos"))]
++    {
++        if let Some(executable) = std::env::var_os(DUCKDB_DRIVER_PATH_ENV).filter(|value| !value.is_empty()) {
++            let executable = PathBuf::from(executable);
++            ensure_duckdb_driver_exists(&executable)?;
++            return Ok((executable, Vec::new()));
++        }
++
++        Err(format!(
++            "DuckDB driver is not installed. Please install it from the Driver Manager or set {DUCKDB_DRIVER_PATH_ENV}."
++        ))
++    }
+ }
+ 
++// OHOS 上 worker 是随包的 cdylib（NCP 入口），没有"文件存在与否"这一关。
++#[cfg(not(target_env = "ohos"))]
+ fn ensure_duckdb_driver_exists(executable: &Path) -> Result<(), String> {
+     if executable.is_file() {
+         return Ok(());
+@@ -864,12 +1011,14 @@ fn is_transient_duckdb_file_lock_error(message: &str) -> bool {
+     mentions_file_open && mentions_lock
+ }
+ 
+-fn spawn_stdout_reader(
+-    stdout: tokio::process::ChildStdout,
++fn spawn_stdout_reader<R>(
++    stdout: R,
+     pending: PendingRequests,
+     generation: u64,
+     permit: OwnedSemaphorePermit,
+-) {
++) where
++    R: AsyncRead + Unpin + Send + 'static,
++{
+     tokio::spawn(async move {
+         let _permit = permit;
+         let mut lines = BufReader::new(stdout).lines();

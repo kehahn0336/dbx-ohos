@@ -1,0 +1,6 @@
+{
+  "name": "libdbxshell.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "dbx-ohos NAPI bridge to the in-process Rust backend"
+}

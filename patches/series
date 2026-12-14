@@ -1,0 +1,35 @@
+# 补丁应用顺序（sync-upstream.sh 按此顺序 git apply -3）
+# 规则：补丁数只允许减，不允许增。新增一条必须在 REGISTRY.md 说明为什么不能外挂。
+#
+# 0004 与 0008 是同一条补丁的两半，分两步落地：
+#   0004 只碰 agents/（每个 agent 加 NCP 入口：新增文件 + main 拆分）
+#   0008 才碰 Rust 侧（AgentProcess 枚举 + spawn 改道，工程量大）
+# 分开的好处：agents 侧能先独立验证编译产物，不被 Rust 侧的返工拖住。
+0001-web-lib-target
+0002-ohos-ffi-crate
+0004-agent-ncp-entries
+# 0006-duckdb-host-shortcircuit 于 2026-11-03 重做并归位（净补丁数不变）。
+#   历史：2026-11-02 曾从 series 摘掉 —— 补丁文件不存在（`can't open patch`
+#   把整条同步链断掉），且接缝从 `dbx-core/src/db/duckdb_worker_process.rs`
+#   挪到了 `dbx-drivers/src/db/duckdb_worker_process.rs`，新位置没有任何 OHOS 分支。
+#
+#   现在这条补丁同时改两处，缺一不可（§8.6「改道的两个坑」）：
+#     · `resolve_duckdb_driver_command()` —— 这条路径的**第一个闸门**。
+#       只改 spawn 没用：`open*()` 在更前面就被 `DuckDB driver is not installed` 拒掉。
+#     · `new_unconnected_with_timeouts()` —— 归一化，拦住 `open_with_executable*`
+#       这几个绕过第一个闸门的入口（比如驱动管理器下载下来的旧二进制）。
+#   类型也换了：`Option<Child>`/`Option<ChildStdin>` → `WorkerChild` 枚举 +
+#   `Box<dyn AsyncWrite>`，桌面走 tokio 子进程、鸿蒙走 socketpair，协议不变。
+0006-duckdb-host-shortcircuit
+0007-ohos-policy-gate
+0008-agent-ncp-runtime
+0011-frontend-ohos-bridge
+
+# 0005-jdbc-ohos-cfg 已删除（2026-10-31）：
+#   目标是「JDBC 的 cfg 判断从 target_os=linux 改成 target_env=ohos，
+#   因为鸿蒙的 target_os 也是 linux」。0.6.61 复核发现该接缝已不存在 ——
+#   全仓剩 18 处 target_os="linux"，但分布是：
+#     · dbx-core/src/data/table_import.rs  3 处，全是 #[test] 与测试辅助（读 /proc 算 RSS）
+#     · dbx-core/src/persistence/secret_codec.rs 多处，均挂在 feature="os-keyring" 下（我们没开）
+#   测试代码不进 release 产物，os-keyring 未启用 → 运行时零影响。
+#   JDBC 驱动在 0.6.61 已改为 agent 模式（走 0004 的 NCP），不再依赖 cfg 分支。

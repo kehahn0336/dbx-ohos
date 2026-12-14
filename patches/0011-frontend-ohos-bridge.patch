@@ -1,0 +1,1344 @@
+diff --git a/apps/desktop/src/App.vue b/apps/desktop/src/App.vue
+index 540c7089a3..976837f2e1 100644
+--- a/apps/desktop/src/App.vue
++++ b/apps/desktop/src/App.vue
+@@ -116,6 +116,7 @@ import { resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutio
+ import { uuid } from "@/lib/common/utils";
+ import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
+ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
++import { capabilityEnabled } from "@/lib/backend/harmonyPhone";
+ import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
+ import { activeTabExternalSqlFileTarget, rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget, type ExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
+ import { defaultSavedQueryFileName, externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, queryEditorOpenFileAccept, queryEditorOpenFileFilters, queryTabExternalFilePath, readBrowserSqlFile, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
+@@ -367,6 +368,20 @@ const { setupFileDrop } = useFileDrop();
+ const { openInStreamingExecutorOnTooLarge } = useLargeSqlFileStreamingFallback();
+ 
+ const isDesktop = isTauriRuntime();
++// OHOS-PATCH(0011) A 方案：手机上收掉桌面级能力的入口（判据与清单见
++// lib/backend/harmonyPhone.ts）。非手机形态 capabilityEnabled 恒为 true，
++// 桌面/平板行为与改动前逐字节一致。
++const phoneAllows = {
++  aiPanel: capabilityEnabled("aiPanel"),
++  driverStore: capabilityEnabled("driverStore"),
++  pluginCenter: capabilityEnabled("pluginCenter"),
++  dataTransfer: capabilityEnabled("dataTransfer"),
++  schemaDiff: capabilityEnabled("schemaDiff"),
++  databaseBackup: capabilityEnabled("databaseBackup"),
++  mcp: capabilityEnabled("mcp"),
++  dataImport: capabilityEnabled("dataImport"),
++  databaseExport: capabilityEnabled("databaseExport"),
++};
+ const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
+ const windowContext = resolveWindowContext();
+ const isDetachedWindowContext = windowContext.kind === "detached-tab";
+@@ -1897,6 +1912,65 @@ const appUiFontFamilyStyle = computed<Record<string, string>>(() => {
+ 
+ const appShellMinSizeStyle = computed(() => appShellMinSizeStyleForScale(appliedUiScale.value));
+ 
++/**
++ * OHOS-PATCH(0011) 手机全屏布局的内容避让（2026-12-13 韩老师选方案 A）。
++ *
++ * 宿主在手机形态下进了「布局全屏」—— 界面延伸到状态栏/导航条区域，底部由应用
++ * 自己的背景铺满（小白条下面那条白带因此消失）。代价是内容要自己避让：宿主把
++ * 避让区注入成 `window.__DBX_SAFE_AREA__`（单位 vp，直接当 CSS px 用），变化时
++ * 派发 `dbx:safe-area-changed`。
++ *
++ * 🔴 **方案 A：内容铺到底，底部固定按钮单独避让**（2026-12-13 韩老师定）。
++ *    第一版把 padding 加在 `data-app-shell` 整圈，结果浅色主题下底部出现一条
++ *    纯白带 —— 实测像素：避让区 (255,255,255) 纯白，内容区 (250,250,250) 浅灰，
++ *    只差 5 个色阶但肉眼看就是一条白条（深色主题下两者同色所以没暴露）。
++ *    所以 shell **只留 paddingTop**（顶栏避让状态栏），底部交给内容自己铺满，
++ *    改用 CSS 变量 `--dbx-safe-bottom` 供**底部固定的可交互元素**单独避让
++ *    （见 components/ui/dialog/DialogFooter.vue）—— 只有按钮需要不被小白条压住，
++ *    滚动内容被遮一点无所谓。
++ *
++ * 变量注入到 documentElement 而非 shell：对话框是 fixed 定位、不在 shell 内，
++ * 拿不到 shell 上的变量。
++ *
++ * 桌面/平板没有 `__DBX_SAFE_AREA__` → 不注入变量，零影响。
++ */
++const safeAreaInsets = ref<{ top: number; bottom: number; left: number; right: number } | null>(null);
++function readSafeAreaInsets() {
++  const raw = (globalThis as Record<string, unknown>).__DBX_SAFE_AREA__ as
++    | { top?: number; bottom?: number; left?: number; right?: number }
++    | undefined;
++  if (!raw) {
++    safeAreaInsets.value = null;
++    return;
++  }
++  safeAreaInsets.value = {
++    top: Number(raw.top) || 0,
++    bottom: Number(raw.bottom) || 0,
++    left: Number(raw.left) || 0,
++    right: Number(raw.right) || 0,
++  };
++}
++/** 顶部状态栏避让（加在 shell 上）；底部不 padding，内容要铺到底。 */
++const appSafeAreaStyle = computed(() => {
++  const insets = safeAreaInsets.value;
++  if (!insets) return {};
++  return { paddingTop: `${insets.top}px` };
++});
++/** 底部避让量写成 CSS 变量，供 fixed 定位的底部按钮（DialogFooter）单独使用。 */
++watch(
++  safeAreaInsets,
++  (insets) => {
++    const root = typeof document !== "undefined" ? document.documentElement : null;
++    if (!root) return;
++    if (!insets) {
++      root.style.removeProperty("--dbx-safe-bottom");
++      return;
++    }
++    root.style.setProperty("--dbx-safe-bottom", `${insets.bottom}px`);
++  },
++  { immediate: true },
++);
++
+ function isGlobalUiZoomTarget(target: EventTarget | null): target is Element {
+   if (!(target instanceof Element)) return false;
+   if (target.closest("[data-query-editor-root], [data-cell-detail-editor-root], [data-object-source-editor]")) {
+@@ -5270,6 +5344,9 @@ onMounted(async () => {
+   clearStartupPreloadRetry();
+   markStartupPhase("app-mounted");
+   window.addEventListener("keydown", handleNativeSelectAll, true);
++  // OHOS-PATCH(0011) 读一次宿主注入的避让区，并订阅变化（旋转时导航条位置会变）。
++  readSafeAreaInsets();
++  window.addEventListener("dbx:safe-area-changed", readSafeAreaInsets);
+   console.log("[STARTUP] onMounted begin");
+   const mountStart = performance.now();
+   if (isDetachedWindowContext) {
+@@ -5377,6 +5454,7 @@ onMounted(async () => {
+ });
+ 
+ onUnmounted(() => {
++  window.removeEventListener("dbx:safe-area-changed", readSafeAreaInsets);
+   disposeUpdater();
+   updatePreparation?.dispose();
+   connectionLivenessUnlisten?.();
+@@ -5430,21 +5508,21 @@ onUnmounted(() => {
+            webview 缩放是重排式的，最小尺寸必须除以实际倍率换算成 CSS 像素
+            （见 appShellMinSizeStyleForScale）——固定 CSS 下限在约 165% 以上缩放
+            时会超出视口，把应用底部（如设置页脚按钮）挤出窗口导致无法点击。 -->
+-      <div data-app-shell class="h-screen w-screen max-w-full flex flex-col bg-background text-foreground overflow-hidden" :class="{ 'dbx-desktop-window-frame': drawDesktopWindowFrame }" :style="[appUiFontFamilyStyle, appShellMinSizeStyle]">
++      <div data-app-shell class="h-screen w-screen max-w-full flex flex-col bg-background text-foreground overflow-hidden" :class="{ 'dbx-desktop-window-frame': drawDesktopWindowFrame }" :style="[appUiFontFamilyStyle, appShellMinSizeStyle, appSafeAreaStyle]">
+         <AppToolbar
+           v-if="!isDetachedWindowContext"
+           :is-dark="isDark"
+           :theme-mode="themeMode"
+           :show-sidebar-expand="!sidebarOpen && !isZenMode"
+-          :show-ai-panel="showAiPanel"
++          :show-ai-panel="showAiPanel && phoneAllows.aiPanel"
+           :active-ai-run-count="activeAiRunCount"
+           :awaiting-ai-run-count="awaitingAiRunCount"
+           :show-history="showHistory"
+           :show-sql-library="showSqlLibraryPanel"
+           :sql-library-save-feedback-id="sqlLibrarySaveFeedbackId"
+           :show-sql-file-panel="showSqlFilePanel"
+-          :show-driver-store="showDriverStore"
+-          :show-plugin-center="showPluginCenter"
++          :show-driver-store="showDriverStore && phoneAllows.driverStore"
++          :show-plugin-center="showPluginCenter && phoneAllows.pluginCenter"
+           :show-settings-page="showSettingsPage"
+           :checking-updates="checkingAllUpdates"
+           :has-update-available="toolbarHasUpdateAvailable"
+@@ -5464,22 +5542,22 @@ onUnmounted(() => {
+           @expand-sidebar="setSidebarOpen(true)"
+           @new-query="newQuery({ preferredSource: lastFocusedSidebarSurface ? 'sidebar' : undefined })"
+           @set-theme-mode="setThemeMode"
+-          @toggle-ai="toggleRightSidebarPanel('ai')"
++          @toggle-ai="phoneAllows.aiPanel && toggleRightSidebarPanel('ai')"
+           @toggle-history="toggleRightSidebarPanel('history')"
+           @toggle-sql-library="toggleRightSidebarPanel('sqlLibrary')"
+           @toggle-sql-file-panel="toggleRightSidebarPanel('sqlFile')"
+           @open-github="openGitHub"
+           @open-settings="openSettings(showMcpSettingsUpdateBadge ? 'mcp' : 'appearance')"
+-          @open-driver-store="openDriverStorePage"
+-          @open-plugin-center="openPluginCenterPage()"
++          @open-driver-store="phoneAllows.driverStore && openDriverStorePage"
++          @open-plugin-center="phoneAllows.pluginCenter && openPluginCenterPage()"
+           @check-updates="handleToolbarUpdateClick"
+           @immediate-sync="openImmediateSync"
+-          @open-transfer="dialogs.showTransferDialog.value = true"
++          @open-transfer="phoneAllows.dataTransfer && (dialogs.showTransferDialog.value = true)"
+           @open-sql-file="dialogs.showSqlFileDialog.value = true"
+-          @open-schema-diff="dialogs.showSchemaDiffDialog.value = true"
+-          @open-data-compare="dialogs.showDataCompareDialog.value = true"
+-          @open-backups="openSettings('backups')"
+-          @open-mcp-settings="openSettings('mcp')"
++          @open-schema-diff="phoneAllows.schemaDiff && (dialogs.showSchemaDiffDialog.value = true)"
++          @open-data-compare="phoneAllows.schemaDiff && (dialogs.showDataCompareDialog.value = true)"
++          @open-backups="phoneAllows.databaseBackup && openSettings('backups')"
++          @open-mcp-settings="phoneAllows.mcp && openSettings('mcp')"
+           @logout="handleWebLogout"
+         />
+ 
+diff --git a/apps/desktop/src/components/editor/EditorSettingsDialog.vue b/apps/desktop/src/components/editor/EditorSettingsDialog.vue
+index 7edc5420c3..e7b4b71229 100644
+--- a/apps/desktop/src/components/editor/EditorSettingsDialog.vue
++++ b/apps/desktop/src/components/editor/EditorSettingsDialog.vue
+@@ -151,6 +151,7 @@ import TunnelProfileManager from "@/components/connection/TunnelProfileManager.v
+ import CloudSyncSelectionDialog from "@/components/editor/CloudSyncSelectionDialog.vue";
+ import DangerConfirmDialog from "./DangerConfirmDialog.vue";
+ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
++import { capabilityEnabled } from "@/lib/backend/harmonyPhone";
+ import { useTheme } from "@/composables/useTheme";
+ import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
+ import { importClipboardApiKeyAfterConfirmation, type AiConfigDeepLinkDraft } from "@/lib/ai/aiConfigDeepLink";
+@@ -3712,6 +3713,9 @@ async function pickCustomSkillRoot() {
+ const activeSettingsTab = ref("appearance");
+ const settingsContentScrollRef = ref<HTMLElement | null>(null);
+ const isWeb = !isTauriRuntime();
++// OHOS-PATCH(0011) 鸿蒙后端走进程内 dbx-web（__DBX_FORCE_HTTP__），MCP 使用内置 Streamable HTTP，
++// 不能走桌面端 stdio 二进制安装；仅在 MCP 区块按 Web 模式展示，不影响背景图/文件桥等桌面能力。
++const isWebMcp = isWeb || Boolean((window as unknown as { __DBX_FORCE_HTTP__?: boolean }).__DBX_FORCE_HTTP__);
+ const appSupportInfo = ref<AppSupportInfo | null>(null);
+ const appSupportInfoLoading = ref(false);
+ const appSupportInfoError = ref("");
+@@ -3753,13 +3757,13 @@ const settingsCategoryNav = computed<{ value: SettingsCategory; label: string }[
+   { value: "formatter", label: t("settings.sqlFormatterTab") },
+   { value: "navigation", label: t("settings.navigationTab") },
+   { value: "data", label: t("settings.dataTab") },
+-  { value: "backups" as const, label: t("databaseBackup.title") },
++  ...(capabilityEnabled("databaseBackup") ? [{ value: "backups" as const, label: t("databaseBackup.title") }] : []),
+   { value: "tunnels", label: t("settings.tunnelsTab") },
+   { value: "shortcuts", label: t("settings.shortcutsTab") },
+   { value: "snippets", label: t("settings.snippetsTab") },
+   { value: "sync", label: t("settings.syncTab") },
+   { value: "ai", label: t("settings.aiTab") },
+-  { value: "mcp" as const, label: t("settings.mcpTab") },
++  ...(capabilityEnabled("mcp") ? [{ value: "mcp" as const, label: t("settings.mcpTab") }] : []),
+   { value: "updates" as const, label: t("settings.updatesTab") },
+   ...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),
+   { value: "about", label: t("settings.aboutTab") },
+@@ -4205,7 +4209,7 @@ const mcpKeychainMessageError = ref(false);
+ const mcpKeychainNeedsAuthorization = computed(() => mcpKeychainAccess.value === "needs_authorization");
+ const mcpCopied = ref<"" | McpCopyKind>("");
+ const mcpConfigTab = ref<McpConfigTab>("claude");
+-const mcpTransportTab = ref<McpTransportTab>("stdio");
++const mcpTransportTab = ref<McpTransportTab>(isWebMcp ? "http" : "stdio");
+ const mcpManagementTab = ref<McpManagementTab>("access");
+ const formatterMode = ref<"form" | "json">("form");
+ const mcpHttpSettings = ref<McpHttpServerSettings>({
+@@ -4381,6 +4385,18 @@ const mcpHttpHasUnsavedChanges = computed(() => {
+ });
+ 
+ const webMcpEndpoint = computed(() => (webMcpHttpStatus.value ? `${window.location.origin}${webMcpHttpStatus.value.endpointPath}` : ""));
++const webMcpClientConfig = computed(() => {
++  if (!webMcpHttpStatus.value?.enabled || !webMcpHttpStatus.value.accessToken || !webMcpEndpoint.value) return "";
++  return JSON.stringify(
++    {
++      type: "http",
++      url: webMcpEndpoint.value,
++      headers: { Authorization: `Bearer ${webMcpHttpStatus.value.accessToken}` },
++    },
++    null,
++    2,
++  );
++});
+ 
+ async function commitMcpPolicyDraft(): Promise<void> {
+   stageMcpQueryTimeoutDraft();
+@@ -5061,11 +5077,11 @@ async function loadMcpHttpSettings() {
+   mcpHttpLoading.value = true;
+   mcpHttpError.value = "";
+   try {
+-    if (isWeb) {
++    if (isWebMcp) {
+       const status = await loadWebMcpHttpStatus();
+       webMcpHttpStatus.value = status;
+       webMcpEnabledDraft.value = status.enabled;
+-      webMcpAllowedHostsText.value = status.allowedHosts.join("\n");
++      webMcpAllowedHostsText.value = status.allowedHosts.length ? status.allowedHosts.join("\n") : window.location.host;
+       webMcpAllowedOriginsText.value = status.allowedOrigins.join("\n");
+       webMcpError.value = "";
+       return;
+@@ -5096,7 +5112,7 @@ async function saveWebMcpSettings() {
+     const status = await saveWebMcpHttpSettings(settings);
+     webMcpHttpStatus.value = status;
+     webMcpEnabledDraft.value = status.enabled;
+-    webMcpAllowedHostsText.value = status.allowedHosts.join("\n");
++    webMcpAllowedHostsText.value = status.allowedHosts.length ? status.allowedHosts.join("\n") : window.location.host;
+     webMcpAllowedOriginsText.value = status.allowedOrigins.join("\n");
+   } catch (error: unknown) {
+     webMcpError.value = formatMcpHttpError(error);
+@@ -6192,7 +6208,7 @@ watch(
+       await refreshSnippetSyncSettings();
+       syncAiEditState();
+       await applyPendingAiConfigDeepLinkDraft();
+-      if (!isWeb && activeSettingsTab.value === "mcp") void refreshMcpStatus();
++      if (!isWebMcp && activeSettingsTab.value === "mcp") void refreshMcpStatus();
+       if (!isWeb && activeSettingsTab.value === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
+       if (activeSettingsTab.value === "about") void refreshAppSupportInfo();
+       await scrollToInitialSettingsSection();
+@@ -6316,7 +6332,7 @@ watch(activeSettingsTab, async (tab) => {
+   // 复位的话，录入态会残留到下次回到该页签（届时按钮已不在焦点上，吞不掉快捷键）。
+   if (tab !== "shortcuts") applyShortcutRecording(false);
+   void resetSettingsContentScroll();
+-  if (tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
++  if (tab === "mcp" && !isWebMcp && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
+   if (tab === "ai" && !isWeb) void refreshCcSwitchPluginAvailability();
+   if (tab === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
+   if (tab === "ai") {
+@@ -12816,7 +12832,7 @@ LIMIT 100;</pre>
+                     <Tabs v-model="mcpTransportTab" class="space-y-3">
+                       <div class="@container/mcp-transport flex min-w-0 items-center justify-between gap-2">
+                         <TabsList variant="line" class="h-8 w-fit min-w-0 shrink justify-start gap-1 border-b border-border/60 bg-transparent p-0">
+-                          <TabsTrigger value="stdio" class="min-w-0 flex-initial px-3" :title="t('settings.mcpTransportLocalStdio')"
++                          <TabsTrigger v-if="!isWebMcp" value="stdio" class="min-w-0 flex-initial px-3" :title="t('settings.mcpTransportLocalStdio')"
+                             ><span class="truncate">{{ t("settings.mcpTransportLocalStdio") }}</span></TabsTrigger
+                           >
+                           <TabsTrigger value="http" class="min-w-0 flex-initial px-3" :title="t('settings.mcpTransportHttpService')"
+@@ -12828,7 +12844,7 @@ LIMIT 100;</pre>
+                         </Button>
+                       </div>
+                       <TabsContent value="http" data-settings-search-id="mcp-http" class="m-0 space-y-4">
+-                        <div v-if="isWeb" class="space-y-4">
++                        <div v-if="isWebMcp" class="space-y-4">
+                           <div class="space-y-3 border-t border-border/60 pt-3">
+                             <div class="flex items-center justify-between gap-3">
+                               <Label class="text-base">{{ t("settings.mcpHttpWebServiceTitle") }}</Label>
+@@ -12878,6 +12894,20 @@ LIMIT 100;</pre>
+                                     </Button>
+                                   </div>
+                                 </div>
++                                <details v-if="webMcpClientConfig" open class="rounded border bg-muted/20 p-3 text-xs">
++                                  <summary class="cursor-pointer font-medium">{{ t("settings.mcpHttpClientConfigTitle") }}</summary>
++                                  <div class="mt-2 space-y-2">
++                                    <div class="flex justify-end">
++                                      <Button type="button" variant="outline" size="sm" :title="t('common.copy')" @click="copyMcpText('http-config', webMcpClientConfig)">
++                                        <CheckCircle2 v-if="mcpCopied === 'http-config'" class="mr-1 h-3.5 w-3.5 text-green-500" />
++                                        <Copy v-else class="mr-1 h-3.5 w-3.5" />
++                                        {{ t("common.copy") }}
++                                      </Button>
++                                    </div>
++                                    <pre class="max-h-48 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ webMcpClientConfig }}</pre>
++                                    <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpClientConfigHint") }}</p>
++                                  </div>
++                                </details>
+                                 <p v-if="webMcpError" class="text-xs text-destructive">{{ webMcpError }}</p>
+                                 <div class="flex flex-wrap justify-end gap-2">
+                                   <Button type="button" variant="outline" size="sm" :disabled="mcpHttpLoading || webMcpSaving" @click="loadMcpHttpSettings">{{ t("settings.mcpHttpReloadStatus") }}</Button>
+@@ -12889,7 +12919,7 @@ LIMIT 100;</pre>
+                           </div>
+                         </div>
+ 
+-                        <div v-if="!isWeb" class="space-y-4">
++                        <div v-if="!isWebMcp" class="space-y-4">
+                           <div class="settings-item rounded-md border bg-muted/20 p-4" :class="{ 'settings-item-disabled': mcpHttpLoading || mcpHttpSaving }">
+                             <div class="flex items-start justify-between gap-4">
+                               <div class="space-y-1">
+@@ -13039,7 +13069,7 @@ LIMIT 100;</pre>
+                         </div>
+                       </TabsContent>
+ 
+-                      <TabsContent value="stdio" data-settings-search-id="mcp-stdio" class="m-0 space-y-4">
++                      <TabsContent v-if="!isWebMcp" value="stdio" data-settings-search-id="mcp-stdio" class="m-0 space-y-4">
+                         <div
+                           v-if="!isWeb && (mcpKeychainNeedsAuthorization || mcpKeychainMessage)"
+                           class="space-y-2 rounded-md border px-3 py-2.5 text-xs"
+@@ -13906,7 +13936,7 @@ LIMIT 100;</pre>
+           {{ t("common.close") }}
+         </Button>
+         <div class="flex-1" />
+-        <Button v-if="!isWeb" variant="outline" :disabled="mcpStatusLoading" @click="refreshMcpStatus">
++        <Button v-if="!isWebMcp" variant="outline" :disabled="mcpStatusLoading" @click="refreshMcpStatus">
+           <Loader2 v-if="mcpStatusLoading" class="mr-1 h-3 w-3 animate-spin" />
+           <RefreshCw v-else class="mr-1 h-3 w-3" />
+           {{ t("settings.mcpRefresh") }}
+diff --git a/apps/desktop/src/components/layout/AppToolbar.vue b/apps/desktop/src/components/layout/AppToolbar.vue
+index aa192eb50b..2aa6297171 100644
+--- a/apps/desktop/src/components/layout/AppToolbar.vue
++++ b/apps/desktop/src/components/layout/AppToolbar.vue
+@@ -15,6 +15,7 @@ import { MAC_TRAFFIC_LIGHT_X, macTrafficLightInsetPaddingForScale, shouldReserve
+ import { useToast } from "@/composables/useToast";
+ import { useSettingsStore } from "@/stores/settingsStore";
+ import { isSystemAppThemeMode, type AppThemeMode } from "@/lib/app/appTheme";
++import { capabilityEnabled } from "@/lib/backend/harmonyPhone";
+ import { formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
+ 
+ const GithubIcon = {
+@@ -87,7 +88,24 @@ const { t } = useI18n();
+ const { toast } = useToast();
+ 
+ const settingsStore = useSettingsStore();
+-const toolbarItems = computed(() => settingsStore.editorSettings.toolbarItems);
++// OHOS-PATCH(0011) A 方案：手机形态下把「手机上禁用」的工具栏项关掉。
++// 🔴 为什么必须改这里而不是 App.vue 传的 show-* props：按钮的**可见性**由
++// `toolbarItems`（外观 → 工具栏的用户开关）决定，show-driver-store / show-plugin-center
++// 那几个 prop 只控制高亮态 —— 2026-12-08 实测截图里「数据传输/驱动管理/插件中心」
++// 仍然全在，就是这个原因。在真源一处收口，14 个 v-if 全部覆盖。
++// 非手机形态 capabilityEnabled 恒 true，返回原对象，桌面/平板零影响。
++const toolbarItems = computed(() => {
++  const items = settingsStore.editorSettings.toolbarItems;
++  if (capabilityEnabled("dataTransfer") && capabilityEnabled("driverStore") && capabilityEnabled("pluginCenter") && capabilityEnabled("schemaDiff") && capabilityEnabled("aiPanel")) return items;
++  return {
++    ...items,
++    ...(capabilityEnabled("dataTransfer") ? {} : { dataTransfer: false }),
++    ...(capabilityEnabled("driverStore") ? {} : { driverManager: false }),
++    ...(capabilityEnabled("pluginCenter") ? {} : { pluginCenter: false }),
++    ...(capabilityEnabled("schemaDiff") ? {} : { schemaDiff: false, dataCompare: false }),
++    ...(capabilityEnabled("aiPanel") ? {} : { ai: false }),
++  };
++});
+ const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
+ const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
+ const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
+diff --git a/apps/desktop/src/components/objects/ObjectBrowser.vue b/apps/desktop/src/components/objects/ObjectBrowser.vue
+index f1c033dfd7..6faff1a0ac 100644
+--- a/apps/desktop/src/components/objects/ObjectBrowser.vue
++++ b/apps/desktop/src/components/objects/ObjectBrowser.vue
+@@ -161,6 +161,7 @@ import OraclePackageSaveAsDialog from "@/components/objects/OraclePackageSaveAsD
+ import OracleInvalidObjectsDialog from "@/components/objects/OracleInvalidObjectsDialog.vue";
+ import { prepareOraclePackageSaveAsExecution, OraclePackageSaveAsFailure, prepareOraclePackageSaveAs, type OraclePackageSaveAsPlan } from "@/lib/table/oraclePackageSaveAs";
+ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
++import { filterPhoneMenuItems } from "@/lib/backend/harmonyPhone";
+ import { autoRevealExportedPathIfConfigured, promptExportSavePath } from "@/lib/export/exportPath";
+ import { generateDatabaseExportId } from "@/lib/export/databaseExport";
+ import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+@@ -5945,7 +5946,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
+       }),
+     );
+   }
+-  return item.type === "TABLE" || item.type === "VIEW" || item.type === "MATERIALIZED_VIEW" ? presentMenu(items, item.type === "TABLE" ? "table" : "view") : items;
++  // OHOS-PATCH(0011) A 方案：手机上收掉桌面级入口（判据与清单见
++  // lib/backend/harmonyPhone.ts）。非手机形态原样返回同一个数组。
++  const phoneItems = filterPhoneMenuItems(items);
++  return item.type === "TABLE" || item.type === "VIEW" || item.type === "MATERIALIZED_VIEW" ? presentMenu(phoneItems, item.type === "TABLE" ? "table" : "view") : phoneItems;
+ }
+ </script>
+ 
+diff --git a/apps/desktop/src/components/sidebar/SidebarTreeRuntimeHost.vue b/apps/desktop/src/components/sidebar/SidebarTreeRuntimeHost.vue
+index 14a9fc74ff..ab734222af 100644
+--- a/apps/desktop/src/components/sidebar/SidebarTreeRuntimeHost.vue
++++ b/apps/desktop/src/components/sidebar/SidebarTreeRuntimeHost.vue
+@@ -276,6 +276,7 @@ import type { BuildSingleColumnAlterSqlOptions } from "@/lib/table/tableStructur
+ import { formatSidebarTableCopyText, type FormatSidebarTableNamesOptions } from "@/lib/sidebar/sidebarTableNameCopy";
+ import { supportsScheduledDatabaseBackup } from "@/lib/backup/scheduledDatabaseBackup";
+ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
++import { filterPhoneMenuItems } from "@/lib/backend/harmonyPhone";
+ import { passwordViewerEnabled } from "@/lib/security/passwordViewer";
+ import { copyToClipboard } from "@/lib/common/clipboard";
+ import { buildConnectionUrlCopy, CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS, connectionUrlCopyFormats, type ConnectionUrlCopyFormat } from "@/lib/connection/connectionUrlBuilder";
+@@ -8729,7 +8730,9 @@ function treeItemMenuItems(): ContextMenuItem[] {
+     autoIncrementMenuAction,
+   };
+   for (const factory of sidebarMenuFactories) {
+-    if (factory(factoryContext)) return items;
++    // OHOS-PATCH(0011) A 方案：手机上收掉桌面级入口（判据与清单见
++    // lib/backend/harmonyPhone.ts）。非手机形态原样返回同一个数组。
++    if (factory(factoryContext)) return filterPhoneMenuItems(items);
+   }
+ 
+   // 10. Universal Copy Name (for all types except connection)
+@@ -8738,7 +8741,7 @@ function treeItemMenuItems(): ContextMenuItem[] {
+     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+   }
+ 
+-  return items;
++  return filterPhoneMenuItems(items);
+ }
+ 
+ function activateSidebarPluginContextMenuItem(pluginId: string, contribution: PluginContextMenuContribution, invocation: PluginContextMenuInvocation) {
+diff --git a/apps/desktop/src/components/ssh/SshHostKeyPromptDialog.vue b/apps/desktop/src/components/ssh/SshHostKeyPromptDialog.vue
+index d34f3ffc83..5650b7cf58 100644
+--- a/apps/desktop/src/components/ssh/SshHostKeyPromptDialog.vue
++++ b/apps/desktop/src/components/ssh/SshHostKeyPromptDialog.vue
+@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
+ import { Button } from "@/components/ui/button";
+ import { useToast } from "@/composables/useToast";
+ import { resolveSshPrompt } from "@/lib/backend/api";
++import { isOhosForceHttp, subscribeOhosEvent } from "@/lib/backend/ohosEventMux"; // OHOS-PATCH(0011) 鸿蒙走 dbx-web SSH prompt 网关并复用单路 SSE
+ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+ import { apiUrl } from "@/lib/common/webPath";
+ 
+@@ -189,9 +190,7 @@ async function fetchPendingPrompts() {
+ }
+ 
+ function setupWebPromptBridge() {
+-  webEventSource = new EventSource(apiUrl("/api/ssh/prompts"));
+-  webEventSource.onmessage = (event) => handleWebEvent(event.data);
+-  webEventSource.onopen = () => {
++  const onOpen = () => {
+     // The SSE stream is live; its replay already carries any prompt that fired
+     // before the stream opened, so stop polling to avoid needless requests.
+     if (pendingTimer) {
+@@ -199,19 +198,32 @@ function setupWebPromptBridge() {
+       pendingTimer = null;
+     }
+   };
+-  webEventSource.onerror = () => {
++  const onError = () => {
+     // EventSource reconnects automatically. While disconnected, fall back to
+     // polling so a prompt fired during the outage is not lost.
+     if (!pendingTimer) pendingTimer = setInterval(fetchPendingPrompts, 2000);
+   };
++  // OHOS-PATCH(0011) 鸿蒙端复用单路 /api/ohos/events，避免额外占用一条 HTTP/1.1 长连接
++  if (isOhosForceHttp()) {
++    unlisteners.push(subscribeOhosEvent("ssh_prompt", handleWebEvent, { onOpen, onError }));
++  } else {
++    webEventSource = new EventSource(apiUrl("/api/ssh/prompts"));
++    webEventSource.onmessage = (event) => handleWebEvent(event.data);
++    webEventSource.onopen = onOpen;
++    webEventSource.onerror = onError;
++  }
+   // First-connect fallback: the stream may not be open yet when the backend
+   // fires a host-key prompt, so poll until it is.
+   void fetchPendingPrompts();
+   if (!pendingTimer) pendingTimer = setInterval(fetchPendingPrompts, 2000);
+ }
+ 
++// OHOS-PATCH(0011) 鸿蒙后端走进程内 dbx-web（__DBX_FORCE_HTTP__），不能走伪装的 Tauri
++// 事件桥（hostbridge 里的 ssh_prompt_ready 是空桩，否则 TOFU/keyboard-interactive 会挂死 300s）。
++const useTauriPromptBridge = () => isTauriRuntime() && !isOhosForceHttp();
++
+ onMounted(() => {
+-  if (isTauriRuntime()) void setupTauriPromptBridge();
++  if (useTauriPromptBridge()) void setupTauriPromptBridge();
+   else setupWebPromptBridge();
+ });
+ 
+@@ -224,7 +236,7 @@ onBeforeUnmount(() => {
+     clearInterval(pendingTimer);
+     pendingTimer = null;
+   }
+-  if (isTauriRuntime()) void import("@tauri-apps/api/core").then(({ invoke }) => invoke("ssh_prompt_not_ready")).catch(() => undefined);
++  if (useTauriPromptBridge()) void import("@tauri-apps/api/core").then(({ invoke }) => invoke("ssh_prompt_not_ready")).catch(() => undefined);
+ });
+ 
+ async function resolve(action: "accept" | "reject" | "secret") {
+diff --git a/apps/desktop/src/components/ui/dialog/DialogContent.vue b/apps/desktop/src/components/ui/dialog/DialogContent.vue
+index 6249c06131..105920afe2 100644
+--- a/apps/desktop/src/components/ui/dialog/DialogContent.vue
++++ b/apps/desktop/src/components/ui/dialog/DialogContent.vue
+@@ -39,13 +39,27 @@ const { layerStyle } = useDialogLayerOrder();
+ <template>
+   <DialogPortal>
+     <DialogOverlay :class="props.overlayClass" :style="layerStyle" />
+-    <div data-slot="dialog-positioner" :style="layerStyle" :class="cn('fixed inset-0 z-50 grid place-items-center p-4 pointer-events-none', props.portalClass)">
++    <!--
++      OHOS-PATCH(0011) 手机全屏布局的底部避让（2026-12-13 方案 A）。
++      `--dbx-safe-bottom` 由 App.vue 从宿主注入的 `__DBX_SAFE_AREA__` 写到
++      documentElement；桌面/平板没这个变量 → `var(..., 0px)` 退化成 0，零影响。
++
++      为什么必须加在这里：positioner 是 `fixed inset-0 p-4`（四周 16px），而手机
++      导航条区域实测 27.85vp > 16px —— 不加的话对话框底部会被小白条压住约 11.85px，
++      footer 的「应用并关闭」按钮点不到。padding 用 calc 叠加而非覆盖，桌面保持 16px。
++      下面的 max-h 同步减去避让量，否则内容高度没变、上移后会溢出。
++    -->
++    <div
++      data-slot="dialog-positioner"
++      :style="[layerStyle, { paddingBottom: 'calc(1rem + var(--dbx-safe-bottom, 0px))' }]"
++      :class="cn('fixed inset-0 z-50 grid place-items-center p-4 pointer-events-none', props.portalClass)"
++    >
+       <DialogContent
+         data-slot="dialog-content"
+         v-bind="{ ...$attrs, ...forwarded }"
+         :class="
+           cn(
+-            'bg-popover text-popover-foreground data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 relative grid grid-cols-[minmax(0,1fr)] max-h-[calc(var(--dbx-viewport-height)-2rem)] w-full max-w-sm gap-4 overflow-hidden rounded-lg border border-border p-4 text-sm shadow-lg duration-100 outline-none pointer-events-auto',
++            'bg-popover text-popover-foreground data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 relative grid grid-cols-[minmax(0,1fr)] max-h-[calc(var(--dbx-viewport-height)-2rem-var(--dbx-safe-bottom,0px))] w-full max-w-sm gap-4 overflow-hidden rounded-lg border border-border p-4 text-sm shadow-lg duration-100 outline-none pointer-events-auto',
+             props.class,
+           )
+         "
+diff --git a/apps/desktop/src/composables/useWindowControls.ts b/apps/desktop/src/composables/useWindowControls.ts
+index 6452a34eaf..0e47a7a69d 100644
+--- a/apps/desktop/src/composables/useWindowControls.ts
++++ b/apps/desktop/src/composables/useWindowControls.ts
+@@ -38,8 +38,18 @@ export function macTrafficLightInsetPaddingForScale(scale: number): string {
+  * 除以实际倍率——固定 CSS 下限会在约 窗口高/600 的倍率后超出视口，把应用
+  * 底部（如设置页脚按钮）挤出窗口导致无法点击。100% 缩放时输出与 760x600
+  * 完全一致，保留 fix(desktop): prevent scaled window clipping 的保护。
++ *
++ * OHOS-PATCH(0011) 手机形态**不施加下限**（2026-12-08 韩老师定，A 方案轻量版）：
++ * 直板机横屏只有 827x374vp —— 宽度够 760，但高度比 600 少 226vp。不解除的话
++ * 底部内容（查询结果表、设置页保存按钮）会被挤出屏幕且**滚不到**（高度溢出没有
++ * 滚动兜底，比宽度溢出更致命）。这个下限是桌面防缩放裁切的历史包袱，手机上
++ * 视口尺寸由系统定死、也不存在"用户把窗口拉太小"这回事，所以直接去掉。
++ * 判据 `__DBX_IS_PHONE__` 由宿主注入（EntryAbility 按 deviceType 决定）。
+  */
+ export function appShellMinSizeStyleForScale(scale: number): { minWidth: string; minHeight: string } {
++  if (Boolean((globalThis as Record<string, unknown>).__DBX_IS_PHONE__)) {
++    return { minWidth: "0px", minHeight: "0px" };
++  }
+   const normalizedScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+   return {
+     minWidth: `${Math.ceil(APP_SHELL_MIN_WIDTH_PX / normalizedScale)}px`,
+@@ -51,13 +61,32 @@ export function shouldReserveMacTrafficLightInset(isMac: boolean, isFullscreen:
+   return isDesktop && isMac && !isFullscreen;
+ }
+ 
++/**
++ * OHOS-PATCH(0011) 鸿蒙宿主：系统**自绘**窗口三键（官方样式，度量由
++ * setDecorButtonStyle 控制），应用不能再画一套。
++ *
++ * 判据链条（源码级，不是猜）：
++ *   ArkWeb 的 UA 含 "linux" → lib/backend/platform.ts:getPlatform() 返回 "linux"
++ *   → isMacOS()/isWindows() 都是 false → 三个 should* 函数全部返回 true
++ *   → 渲染 Linux 风格的自绘窗口框（− □ ×）+ LinuxResizeHandles 把手
++ *   → 与系统三键叠在一起（实测 2026-10-31，韩老师截图：左边一组应用自绘、右边一组系统）。
++ *
++ * `isDesktop` 为 true 是必须的（否则 SQL 文件、目录选择那些 desktopOnly 门全关），
++ * 所以只能在「画不画装饰」这一层分流：宿主注入 __DBX_NO_WINDOW_DECOR__ 即关闭自绘装饰。
++ */
++function ohosNoWindowDecor(): boolean {
++  return Boolean((globalThis as Record<string, unknown>).__DBX_NO_WINDOW_DECOR__);
++}
++
+ export function shouldShowWindowControls(isMac: boolean, isDesktop = true): boolean {
++  if (ohosNoWindowDecor()) return false;
+   return isDesktop && !isMac;
+ }
+ 
+ export function shouldDrawDesktopWindowFrame(isMac: boolean, isDesktop = true, isWindows = false): boolean {
+   // Windows frameless+shadow windows already get a DWM 1px border on all sides.
+   // An extra CSS top hairline stacks on that edge and no longer matches left/right/bottom.
++  if (ohosNoWindowDecor()) return false;
+   return isDesktop && !isMac && !isWindows;
+ }
+ 
+@@ -79,6 +108,8 @@ export interface LinuxFloatingFrameState {
+ // margin that carries the shadow, and a rounded shell. Maximized/fullscreen windows must fill
+ // the screen, so the floating frame is dropped there.
+ export function shouldDrawLinuxFloatingFrame(state: LinuxFloatingFrameState): boolean {
++  // OHOS-PATCH(0011) 同上：鸿蒙不画浮动窗口框（调整大小的把手也不需要，窗口装饰归系统）。
++  if (ohosNoWindowDecor()) return false;
+   return state.isDesktop && state.isLinux && state.isMainWindow && state.compositing && !state.showingAuthPage && !state.isMaximized && !state.isFullscreen;
+ }
+ 
+diff --git a/apps/desktop/src/lib/backend/api.ts b/apps/desktop/src/lib/backend/api.ts
+index d4fcc07994..d6dce6895a 100644
+--- a/apps/desktop/src/lib/backend/api.ts
++++ b/apps/desktop/src/lib/backend/api.ts
+@@ -13,7 +13,22 @@ let _backend: Backend | null = null;
+ 
+ async function getBackend(): Promise<Backend> {
+   if (_backend) return _backend;
+-  _backend = isTauriRuntime(globalThis) ? await import("@/lib/backend/tauri") : await import("@/lib/backend/http");
++  // OHOS-PATCH(0011) 强制 HTTP 分支。
++  //
++  // 背景：鸿蒙宿主为了放开一票 `desktopOnly` 门，注入了 `__TAURI_INTERNALS__`
++  // （判据见 lib/backend/tauriRuntime.ts）。但同一个判据在这里决定**整个后端访问层**
++  // 走 Tauri IPC 还是 HTTP —— `lib/backend/tauri.ts` 有 706 个 `invoke("xxx")`，
++  // 鸿蒙侧一个都没实现，一旦走进去，连查连接列表都会失败（实测：
++  // 「数据安全升级」向导报 statusFailed，而后端 /api/migration/status 明明是 200）。
++  //
++  // 所以宿主同时注入 `__DBX_FORCE_HTTP__`，把访问层钉在 web 分支；
++  // `__TAURI_INTERNALS__` 只服务于「是不是桌面版」这个语义判断和
++  // dialog / fs / path 那几个真走桥的调用。
++  const forceHttp = Boolean((globalThis as Record<string, unknown>).__DBX_FORCE_HTTP__);
++  _backend =
++    !forceHttp && isTauriRuntime(globalThis)
++      ? await import("@/lib/backend/tauri")
++      : await import("@/lib/backend/http");
+   return _backend;
+ }
+ 
+diff --git a/apps/desktop/src/lib/backend/harmonyPhone.ts b/apps/desktop/src/lib/backend/harmonyPhone.ts
+new file mode 100644
+index 0000000000..5b5430cccf
+--- /dev/null
++++ b/apps/desktop/src/lib/backend/harmonyPhone.ts
+@@ -0,0 +1,114 @@
++/**
++ * OHOS-PATCH(0011) 手机形态能力判据（2026-12-08 韩老师定：A 方案「轻量版」）。
++ *
++ * 判据 `__DBX_IS_PHONE__` 由鸿蒙宿主在文档开始时注入（hostbridge.ets，按
++ * `deviceInfo.deviceType === 'phone'` 决定）。纯 web / 桌面 Tauri 运行时没有这个
++ * 对象 → 一律 false，**PC 与平板零影响**。
++ *
++ * 为什么单独一个模块而不是散落判断：
++ *   裁剪点分布在工具栏、设置页、右键菜单、侧栏动作等多处；判据集中一处，
++ *   将来要放开某项能力只改这张表，不用全仓搜 `__DBX_IS_PHONE__`。
++ */
++
++/** 当前是否鸿蒙手机形态。 */
++export function isHarmonyPhone(globalObject: Record<string, unknown> = globalThis as Record<string, unknown>): boolean {
++  return Boolean(globalObject.__DBX_IS_PHONE__);
++}
++
++/**
++ * 手机上**禁用**的能力（A 方案）。
++ *
++ * 取舍依据：数据库客户端在手机上的真实场景是「临时查一下数据」。下面这些
++ * 要么依赖大屏/键鼠（Schema 对比、数据传输），要么产出大文件需要落盘管理
++ * （数据导入、库导出备份），要么是桌面级扩展（驱动商店、插件中心、MCP、AI）。
++ * 强行塞进 827x374vp 只会做出一个难用的东西，不如在入口就收掉。
++ *
++ * 保留的能力：连接管理、对象树浏览、SQL 查询执行、结果查看、结果导出（小文件）。
++ */
++export type PhoneDisabledCapability =
++  | "dataImport"
++  | "databaseExport"
++  | "databaseBackup"
++  | "schemaDiff"
++  | "dataTransfer"
++  | "driverStore"
++  | "pluginCenter"
++  | "mcp"
++  | "aiPanel";
++
++const PHONE_DISABLED: ReadonlySet<PhoneDisabledCapability> = new Set<PhoneDisabledCapability>([
++  "dataImport",
++  "databaseExport",
++  "databaseBackup",
++  "schemaDiff",
++  "dataTransfer",
++  "driverStore",
++  "pluginCenter",
++  "mcp",
++  "aiPanel",
++]);
++
++/**
++ * 某项能力在当前运行时是否可用。
++ *
++ * 非手机形态恒为 true —— 桌面/平板行为与改动前逐字节一致。
++ */
++export function capabilityEnabled(capability: PhoneDisabledCapability): boolean {
++  if (!isHarmonyPhone()) return true;
++  return !PHONE_DISABLED.has(capability);
++}
++
++/**
++ * 侧栏右键菜单里属于「手机上禁用」的动作 id → 能力映射。
++ *
++ * 为什么按 id 收口而不是逐个改 push 点：这些入口散落在
++ * `SidebarTreeRuntimeHost.vue` / `ObjectBrowser.vue` 的 9 处 `items.push`，
++ * 逐个加判断容易漏；菜单最终都在 `treeItemMenuItems()` 的两个 return 收口，
++ * 在那里过滤一次就全覆盖，将来上游加新入口也自动受约束。
++ */
++const SIDEBAR_ACTION_CAPABILITY: Readonly<Record<string, PhoneDisabledCapability>> = {
++  "contextMenu.importData": "dataImport",
++  "contextMenu.exportDatabase": "databaseExport",
++  "contextMenu.exportAllDatabases": "databaseExport",
++  "transfer.dataTransfer": "dataTransfer",
++  "diff.title": "schemaDiff",
++  "dataCompare.title": "schemaDiff",
++  "databaseBackup.title": "databaseBackup",
++  "contextMenu.backupSqliteDatabase": "databaseBackup",
++  "contextMenu.restoreSqliteDatabase": "databaseBackup",
++};
++
++/** 菜单项形状（只取本模块用得到的字段，避免引入组件依赖）。 */
++interface MenuItemLike {
++  sidebarActionId?: string;
++  separator?: boolean;
++  children?: MenuItemLike[];
++}
++
++/**
++ * 过滤掉手机上禁用的右键菜单项，并清掉因过滤而产生的**连续/首尾分隔线**。
++ *
++ * 非手机形态直接原样返回（同一个数组引用），零开销、零行为差异。
++ */
++export function filterPhoneMenuItems<T extends MenuItemLike>(items: T[]): T[] {
++  if (!isHarmonyPhone()) return items;
++  const drop = (item: MenuItemLike): boolean => {
++    const capability = item.sidebarActionId ? SIDEBAR_ACTION_CAPABILITY[item.sidebarActionId] : undefined;
++    return capability !== undefined && !capabilityEnabled(capability);
++  };
++  const walk = (list: MenuItemLike[]): MenuItemLike[] =>
++    list
++      .filter((item) => !drop(item))
++      .map((item) => (item.children ? { ...item, children: walk(item.children) } : item))
++      // 子菜单被清空时父项也一起去掉，否则会留一个点开是空的下拉。
++      .filter((item) => !item.children || item.children.length > 0)
++      // 分隔线收尾：过滤后可能出现连续两条或首尾各一条。
++      .filter((item, index, arr) => {
++        if (!item.separator) return true;
++        const prev = arr[index - 1];
++        const next = arr[index + 1];
++        return prev !== undefined && !prev.separator && next !== undefined && !next.separator;
++      });
++  return walk(items) as T[];
++}
++
+diff --git a/apps/desktop/src/lib/backend/http.ts b/apps/desktop/src/lib/backend/http.ts
+index 66c00f8f80..83cf46456a 100644
+--- a/apps/desktop/src/lib/backend/http.ts
++++ b/apps/desktop/src/lib/backend/http.ts
+@@ -144,6 +144,7 @@ import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
+ import { normalizeRustMongoCommand, type MongoCommand } from "@/lib/mongo/mongoShellCommand";
+ import type { MongoBulkWriteResult } from "@/lib/mongo/mongoShellCommand";
+ import { BackendErrorException, type BackendError } from "@/lib/backend/errorUtils";
++import { isOhosForceHttp, subscribeOhosEvent } from "@/lib/backend/ohosEventMux"; // OHOS-PATCH(0011) 单路复用 SSE
+ import { decodeMeilisearchDocumentPage, decodeMeilisearchSearchResult, type MeilisearchDocumentPage, type MeilisearchDocumentPageWire, type MeilisearchSearchResult, type MeilisearchSearchWireResult } from "@/lib/backend/meilisearchTransport";
+ import type { CreatedKey, EnqueuedTaskSummary, KeyCreateInput, KeyListItem, KeyPage, KeyUpdateInput, MeilisearchCreateIndexInput, MeilisearchSystemOverview, MeilisearchTask, TaskListInput, TaskPage, TaskSelector } from "@/types/meilisearchManagement";
+ import type { CollectionInfo } from "@/types/database";
+@@ -878,12 +879,17 @@ export async function readPluginUiAsset(pluginId: string, path: string): Promise
+ }
+ 
+ export async function subscribePluginEvents(onEvent: (event: PluginEvent) => void, onBinary?: (event: PluginBinaryEvent) => void): Promise<() => void> {
+-  const source = new EventSource(apiUrl("/api/plugins/events"));
+-  source.onmessage = (message) => {
+-    const payload = JSON.parse(message.data) as ({ kind: "event" } & PluginEvent) | ({ kind: "binary" } & PluginBinaryEvent) | { kind: "lagged" };
++  // OHOS-PATCH(0011) 鸿蒙复用单路 SSE，避免多标签/常驻流占满 ArkWeb HTTP/1.1 6 连接池
++  const handleData = (raw: string) => {
++    const payload = JSON.parse(raw) as ({ kind: "event" } & PluginEvent) | ({ kind: "binary" } & PluginBinaryEvent) | { kind: "lagged" };
+     if (payload.kind === "event") onEvent(payload);
+     if (payload.kind === "binary") onBinary?.(payload);
+   };
++  if (isOhosForceHttp()) {
++    return subscribeOhosEvent("plugin", handleData);
++  }
++  const source = new EventSource(apiUrl("/api/plugins/events"));
++  source.onmessage = (message) => handleData(message.data);
+   return () => source.close();
+ }
+ 
+@@ -894,6 +900,11 @@ export async function subscribePluginEvents(onEvent: (event: PluginEvent) => voi
+  * multiplexes two streams, whereas here `kind` is the message's own discriminator.
+  */
+ export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLivenessMessage) => void): Promise<() => void> {
++  if (isOhosForceHttp()) {
++    return subscribeOhosEvent("liveness", (raw) => {
++      onEvent(JSON.parse(raw) as ConnectionLivenessMessage);
++    });
++  }
+   const source = new EventSource(apiUrl("/api/connection/liveness-events"));
+   source.onmessage = (message) => {
+     onEvent(JSON.parse(message.data) as ConnectionLivenessMessage);
+@@ -907,6 +918,11 @@ export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLiv
+  * `{ connectionId }`，因此前端在 desktop（Tauri 事件）与 web 两种传输上解析同一种结构。
+  */
+ export async function subscribeConnectionIdleClosed(onEvent: (event: ConnectionIdleClosedEvent) => void): Promise<() => void> {
++  if (isOhosForceHttp()) {
++    return subscribeOhosEvent("idle_closed", (raw) => {
++      onEvent(JSON.parse(raw) as ConnectionIdleClosedEvent);
++    });
++  }
+   const source = new EventSource(apiUrl("/api/connection/idle-closed-events"));
+   source.onmessage = (message) => {
+     onEvent(JSON.parse(message.data) as ConnectionIdleClosedEvent);
+@@ -1142,14 +1158,19 @@ export async function uninstallJre(jreKey: string): Promise<void> {
+ }
+ 
+ export async function listenAgentInstallProgress(handler: (progress: DriverInstallProgress) => void): Promise<() => void> {
+-  const es = new EventSource(apiUrl("/api/agents/progress/global"));
+-  es.onmessage = (event) => {
++  // OHOS-PATCH(0011) 鸿蒙复用单路 SSE，避免打开连接弹窗/驱动商店再占一条长连接
++  const handleData = (raw: string) => {
+     try {
+-      handler(JSON.parse(event.data));
++      handler(JSON.parse(raw));
+     } catch {
+       /* ignore malformed progress events */
+     }
+   };
++  if (isOhosForceHttp()) {
++    return subscribeOhosEvent("agent_progress", handleData);
++  }
++  const es = new EventSource(apiUrl("/api/agents/progress/global"));
++  es.onmessage = (event) => handleData(event.data);
+   return () => es.close();
+ }
+ 
+@@ -1158,7 +1179,7 @@ export async function loadSavedSqlLibrary(): Promise<SavedSqlLibrary> {
+ }
+ 
+ export async function loadSavedSqlFilesForSync(): Promise<SavedSqlFile[]> {
+-  throw new Error("SQL directory sync is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持 SQL 目录同步");
+ }
+ 
+ export async function loadSavedSqlFile(id: string): Promise<SavedSqlFile | null> {
+@@ -1190,31 +1211,38 @@ export async function savedSqlStorageDir(): Promise<string> {
+ }
+ 
+ export async function openSavedSqlStorageDir(_dir?: string | null): Promise<void> {
+-  throw new Error("SQL storage directory is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持打开 SQL 存储目录");
+ }
+ 
+ export async function revealPathInFileManager(_path: string): Promise<void> {
++  const viaHost = hostBridgeOrNull<void>("api:revealPathInFileManager", [_path]);
++  if (viaHost) return viaHost;
+   throw new Error("Reveal in file manager is only available in the desktop app.");
+ }
+ 
+ export async function deleteDatabaseBackupFiles(_paths: string[], _allowedRoots: string[] = []): Promise<number> {
+-  throw new Error("Database backup file management is only available in the desktop app.");
++  const viaHost = hostBridgeOrNull<number>("api:deleteDatabaseBackupFiles", [_paths, _allowedRoots]);
++  if (viaHost) return viaHost;
++  throw new Error("鸿蒙版暂不支持备份文件管理");
+ }
+ 
+ export async function isSqliteDatabaseFile(_path: string): Promise<boolean> {
++  // OHOS-PATCH(0011) 宿主按文件头判断（读前 16 字节比对 "SQLite format 3"）。
++  const viaHost = hostBridgeOrNull<boolean>("api:isSqliteDatabaseFile", [_path]);
++  if (viaHost) return viaHost;
+   return false;
+ }
+ 
+ export async function backupSqliteDatabase(_connectionId: string, _destinationPath: string): Promise<void> {
+-  throw new Error("SQLite backup is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持 SQLite 备份");
+ }
+ 
+ export async function restoreSqliteDatabase(_connectionId: string, _sourcePath: string): Promise<void> {
+-  throw new Error("Remote SQLite restore is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持 SQLite 恢复");
+ }
+ 
+ export async function syncSavedSqlDirectory(_request: SavedSqlSyncRequest): Promise<void> {
+-  throw new Error("SQL directory sync is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持 SQL 目录同步");
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -1843,7 +1871,7 @@ export async function exportSnapshotResult(request: SnapshotExportRequest, fileP
+ }
+ 
+ export async function closeQuerySession(connectionId: string, database: string, sessionId: string, clientSessionId?: string, catalog?: string, txnSessionId?: string): Promise<boolean> {
+-  if (txnSessionId) throw new Error("Manual transaction management is only available in the desktop app.");
++  if (txnSessionId) throw new Error("鸿蒙版暂不支持手动事务（BEGIN/COMMIT）；请直接执行完整的 SQL 语句");
+   return post("/api/query/close-session", {
+     connectionId,
+     database,
+@@ -1905,7 +1933,7 @@ export async function executeInTransaction(connectionId: string, database: strin
+ }
+ 
+ export async function beginManualTransaction(_connectionId: string, _database: string, _schema?: string, _catalog?: string): Promise<string> {
+-  throw new Error("Manual transaction management is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持手动事务（BEGIN/COMMIT）；请直接执行完整的 SQL 语句");
+ }
+ 
+ export async function executeInManualTransaction(
+@@ -1923,15 +1951,15 @@ export async function executeInManualTransaction(
+   _boundStatements?: BlobBoundStatement[],
+   _deferLobs?: boolean,
+ ): Promise<QueryResult[]> {
+-  throw new Error("Manual transaction management is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持手动事务（BEGIN/COMMIT）；请直接执行完整的 SQL 语句");
+ }
+ 
+ export async function commitManualTransaction(_txnSessionId: string): Promise<QueryResult> {
+-  throw new Error("Manual transaction management is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持手动事务（BEGIN/COMMIT）；请直接执行完整的 SQL 语句");
+ }
+ 
+ export async function rollbackManualTransaction(_txnSessionId: string): Promise<QueryResult> {
+-  throw new Error("Manual transaction management is only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持手动事务（BEGIN/COMMIT）；请直接执行完整的 SQL 语句");
+ }
+ 
+ export async function cancelQueryAndWait(_executionId: string): Promise<{ requested: boolean; terminal: boolean }> {
+@@ -2748,19 +2776,27 @@ export interface BackgroundImageInfo {
+ }
+ 
+ export async function saveBackgroundImage(_sourcePath: string): Promise<BackgroundImageInfo> {
+-  throw new Error("Background images are only supported in the desktop app");
++  const viaHost = hostBridgeOrNull<BackgroundImageInfo>("api:saveBackgroundImage", [_sourcePath]);
++  if (viaHost) return viaHost;
++  throw new Error("鸿蒙版暂不支持自定义背景图");
+ }
+ 
+ export async function clearBackgroundImage(_storedPath: string): Promise<void> {
+-  throw new Error("Background images are only supported in the desktop app");
++  const viaHost = hostBridgeOrNull<void>("api:clearBackgroundImage", [_storedPath]);
++  if (viaHost) return viaHost;
++  throw new Error("鸿蒙版暂不支持自定义背景图");
+ }
+ 
+ export async function readBackgroundImage(_storedPath: string): Promise<string> {
+-  throw new Error("Background images are only supported in the desktop app");
++  const viaHost = hostBridgeOrNull<string>("api:readBackgroundImage", [_storedPath]);
++  if (viaHost) return viaHost;
++  throw new Error("鸿蒙版暂不支持自定义背景图");
+ }
+ 
+ export async function checkBackgroundImage(_storedPath: string): Promise<boolean> {
+-  throw new Error("Background images are only supported in the desktop app");
++  const viaHost = hostBridgeOrNull<boolean>("api:checkBackgroundImage", [_storedPath]);
++  if (viaHost) return viaHost;
++  throw new Error("鸿蒙版暂不支持自定义背景图");
+ }
+ 
+ export async function loadOpenTabsState(): Promise<OpenTabsStatePayload | null> {
+@@ -2974,15 +3010,15 @@ export async function cloudSyncLocalCatalog(editorSettings?: unknown): Promise<S
+ }
+ 
+ export async function localBackupExport(): Promise<never> {
+-  throw new Error("Local backup is available only in DBX Desktop.");
++  throw new Error("鸿蒙版暂不支持本地备份的导出/导入");
+ }
+ 
+ export async function localBackupInspect(): Promise<never> {
+-  throw new Error("Local backup is available only in DBX Desktop.");
++  throw new Error("鸿蒙版暂不支持本地备份的导出/导入");
+ }
+ 
+ export async function localBackupImport(): Promise<never> {
+-  throw new Error("Local backup is available only in DBX Desktop.");
++  throw new Error("鸿蒙版暂不支持本地备份的导出/导入");
+ }
+ 
+ export async function webdavSyncInspect(config: WebDavConfig, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
+@@ -3230,25 +3266,52 @@ export async function pendingOpenPluginInstallLinks(): Promise<string[]> {
+ }
+ 
+ export async function readExternalSqlFile(_path: string, _maxSizeBytes?: number): Promise<string> {
++  const viaHost = hostBridgeOrNull<string>("api:readExternalSqlFile", [_path, _maxSizeBytes]);
++  if (viaHost) return viaHost;
+   throw new Error("Opening external SQL file paths is only available in the desktop app");
+ }
+ 
+ export async function readExternalSqlFileSnapshot(_path: string, _maxSizeBytes?: number, _encoding?: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileSnapshot> {
++  const viaHost = hostBridgeOrNull<import("@/lib/backend/tauri").ExternalSqlFileSnapshot>("api:readExternalSqlFileSnapshot", [_path, _maxSizeBytes, _encoding]);
++  if (viaHost) return viaHost;
+   throw new Error("Opening external SQL file paths is only available in the desktop app");
+ }
+ 
+ export async function inspectExternalSqlFile(_path: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileStatus> {
++  const viaHost = hostBridgeOrNull<import("@/lib/backend/tauri").ExternalSqlFileStatus>("api:inspectExternalSqlFile", [_path]);
++  if (viaHost) return viaHost;
+   throw new Error("Inspecting external SQL file paths is only available in the desktop app");
+ }
+ 
+ export async function writeExternalSqlFile(_path: string, _content: string, _options: { expectedContentHash?: string; expectedMissing?: boolean; encoding?: string } = {}): Promise<import("@/lib/backend/tauri").ExternalSqlFileWriteResult> {
++  const viaHost = hostBridgeOrNull<import("@/lib/backend/tauri").ExternalSqlFileWriteResult>("api:writeExternalSqlFile", [_path, _content, _options]);
++  if (viaHost) return viaHost;
+   throw new Error("Saving external SQL file paths is only available in the desktop app");
+ }
+ 
+ export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
++  const viaHost = hostBridgeOrNull<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null>("api:saveExternalSqlFile", [_defaultFileName, _content, _filterExtension, _encoding]);
++  if (viaHost) return viaHost;
+   throw new Error("Saving SQL files locally is only available in the desktop app");
+ }
+ 
++/**
++ * OHOS-PATCH(0011) 宿主桥优先。
++ *
++ * 下面这批函数在 web 模式下是「桌面专属」桩（直接 throw），因为上游把它们实现成
++ * Tauri command。鸿蒙宿主已经用 ArkTS 实现了同样的能力（hostbridge 的
++ * api:* 能力表），所以这里的正确行为是：**宿主声明了就走桥，没声明才维持原桩**。
++ * 加能力不用再动前端产物，也不用改这张表之外的 44 个桩。
++ */
++function hostBridgeOrNull<T>(cap: string, args: unknown[]): Promise<T> | null {
++  const host = (globalThis as Record<string, unknown>).__DBX_HARMONY__ as
++    | { supports?: (c: string) => boolean; call?: (c: string, a: unknown[]) => Promise<unknown> }
++    | undefined;
++  if (!host || typeof host.supports !== "function" || typeof host.call !== "function") return null;
++  if (!host.supports(cap)) return null;
++  return host.call(cap, args) as Promise<T>;
++}
++
+ export interface SqlFileEntry {
+   name: string;
+   path: string;
+@@ -3257,34 +3320,51 @@ export interface SqlFileEntry {
+ }
+ 
+ export async function listSqlFilesInFolder(_folderPath: string, _fileFilter?: string, _includeEmptyDirectories?: boolean): Promise<SqlFileEntry[]> {
++  const viaHost = hostBridgeOrNull<SqlFileEntry[]>("api:listSqlFilesInFolder", [_folderPath, _fileFilter, _includeEmptyDirectories]);
++  if (viaHost) return viaHost;
+   throw new Error("Listing SQL files in a folder is only available in the desktop app");
+ }
+ 
+ export async function searchSqlFileContents(_roots: string[], _query: string, _fileFilter?: string): Promise<import("@/lib/backend/tauri").SqlFileContentSearchResult> {
+-  throw new Error("Searching SQL file contents is only available in the desktop app");
++  // OHOS-PATCH(0011) 宿主已实现 api:searchSqlFileContents（目录遍历 + 逐文件读 + 行内分段）。
++  const viaHost = hostBridgeOrNull<import("@/lib/backend/tauri").SqlFileContentSearchResult>("api:searchSqlFileContents", [_roots, _query, _fileFilter]);
++  if (viaHost) return viaHost;
++  throw new Error("鸿蒙版暂不支持按文件内容搜索；可先用文件名或目录名筛选（内容搜索在计划中）");
+ }
+ 
+ export async function createSqlFileInFolder(_rootPath: string, _directoryPath: string, _fileName: string): Promise<string> {
++  const viaHost = hostBridgeOrNull<string>("api:createSqlFileInFolder", [_rootPath, _directoryPath, _fileName]);
++  if (viaHost) return viaHost;
+   throw new Error("Managing SQL files in folders is only available in the desktop app");
+ }
+ 
+ export async function renameSqlFileInFolder(_rootPath: string, _filePath: string, _fileName: string): Promise<string> {
++  const viaHost = hostBridgeOrNull<string>("api:renameSqlFileInFolder", [_rootPath, _filePath, _fileName]);
++  if (viaHost) return viaHost;
+   throw new Error("Managing SQL files in folders is only available in the desktop app");
+ }
+ 
+ export async function deleteSqlFileInFolder(_rootPath: string, _filePath: string): Promise<void> {
++  const viaHost = hostBridgeOrNull<void>("api:deleteSqlFileInFolder", [_rootPath, _filePath]);
++  if (viaHost) return viaHost;
+   throw new Error("Managing SQL files in folders is only available in the desktop app");
+ }
+ 
+ export async function createSqlFolderInFolder(_rootPath: string, _directoryPath: string, _folderName: string): Promise<string> {
++  const viaHost = hostBridgeOrNull<string>("api:createSqlFolderInFolder", [_rootPath, _directoryPath, _folderName]);
++  if (viaHost) return viaHost;
+   throw new Error("Managing SQL folders is only available in the desktop app");
+ }
+ 
+ export async function renameSqlFolderInFolder(_rootPath: string, _folderPath: string, _folderName: string): Promise<string> {
++  const viaHost = hostBridgeOrNull<string>("api:renameSqlFolderInFolder", [_rootPath, _folderPath, _folderName]);
++  if (viaHost) return viaHost;
+   throw new Error("Managing SQL folders is only available in the desktop app");
+ }
+ 
+ export async function deleteSqlFolderInFolder(_rootPath: string, _folderPath: string): Promise<void> {
++  const viaHost = hostBridgeOrNull<void>("api:deleteSqlFolderInFolder", [_rootPath, _folderPath]);
++  if (viaHost) return viaHost;
+   throw new Error("Managing SQL folders is only available in the desktop app");
+ }
+ 
+@@ -3311,7 +3391,7 @@ export interface GlobalSearchMatch {
+ }
+ 
+ export async function globalSearch(_request: GlobalSearchRequest): Promise<GlobalSearchMatch[]> {
+-  throw new Error("Global content search is only available in the desktop app");
++  throw new Error("鸿蒙版暂不支持全局搜索");
+ }
+ 
+ export interface GlobalSearchSettings {
+@@ -3734,7 +3814,7 @@ export async function cancelMongodbExport(exportId: string): Promise<boolean> {
+ // ---------------------------------------------------------------------------
+ 
+ export async function beginDatabaseBackupSnapshot(_connectionId: string, _database: string, _exportId?: string): Promise<DatabaseBackupSnapshot> {
+-  throw new Error("Consistent database backup snapshots are only available in the desktop app.");
++  throw new Error("鸿蒙版暂不支持一致性备份快照");
+ }
+ 
+ export async function exportDatabaseSql(request: DatabaseExportRequest, onProgress: (progress: ExportProgress) => void): Promise<void> {
+@@ -3784,11 +3864,14 @@ export async function clearDatabaseExportCancellation(_exportId: string): Promis
+ }
+ 
+ export async function databaseExportDestinationNeedsConfirmation(_directory: string): Promise<boolean> {
+-  throw new Error("Scheduled database backups are only available in the desktop app.");
++  // OHOS-PATCH: 鸿蒙版的备份根由服务端拥有（DBX_BACKUP_ROOT，缺省 data_dir/backups），
++  // 落点不是客户端目录，所以不存在"上次导出目录需要重新确认"这回事。
++  // 原来这里 throw「鸿蒙版暂不支持定时备份」，把整个定时备份页挡死了（2026-12-08 用户反馈）。
++  return false;
+ }
+ 
+ export async function recordDatabaseExportDestination(_directory: string): Promise<void> {
+-  throw new Error("Scheduled database backups are only available in the desktop app.");
++  // OHOS-PATCH: 同上 —— 客户端不需要记住"上次导出目录"。
+ }
+ 
+ // --- Table Export ---
+@@ -3922,7 +4005,7 @@ export async function cancelQueryResultExport(exportId: string, executionId?: st
+ }
+ 
+ export async function createQueryResultTempFile(_extension = "xlsx"): Promise<string> {
+-  throw new Error("Opening query results in an external application is only available in the desktop app");
++  throw new Error("鸿蒙版暂不支持用外部程序打开查询结果");
+ }
+ 
+ export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvQuoteMode = "all", nullLiteral?: string): Promise<void> {
+@@ -3941,7 +4024,7 @@ export async function exportQueryResultCsv(filePath: string, columns: string[],
+ }
+ 
+ export async function exportTableDataCsv(_options: TableCsvExportOptions): Promise<number> {
+-  throw new Error("Streaming table CSV export is only available in the desktop runtime");
++  throw new Error("鸿蒙版暂不支持流式导出 CSV；请改用查询结果面板的导出");
+ }
+ 
+ function downloadTextFile(filePath: string, fallbackFileName: string, content: string, mimeType: string): void {
+@@ -5897,7 +5980,7 @@ export async function getSystemProxyUrl(): Promise<string | null> {
+ }
+ 
+ export async function downloadUpdate(_source: UpdateDownloadSource, _latestVersion: string, _attemptId: string, _releaseNotes?: string): Promise<DownloadedUpdate> {
+-  throw new Error("In-app update downloads are only available in the desktop app.");
++  throw new Error("鸿蒙版不支持应用内更新下载");
+ }
+ 
+ export async function cancelUpdateDownload(): Promise<void> {}
+@@ -5909,11 +5992,11 @@ export async function getDownloadedUpdate(): Promise<DownloadedUpdate | null> {
+ export async function discardDownloadedUpdate(_cacheId: string): Promise<void> {}
+ 
+ export async function installDownloadedUpdate(_cacheId: string, _expectedVersion: string): Promise<void> {
+-  throw new Error("In-app update installation is only available in the desktop app.");
++  throw new Error("鸿蒙版不支持应用内更新安装");
+ }
+ 
+ export async function relaunchApp(): Promise<void> {
+-  throw new Error("Restarting DBX is only available in the desktop app.");
++  throw new Error("鸿蒙版不支持在应用内重启");
+ }
+ 
+ export async function getAppVersion(): Promise<string> {
+@@ -6018,5 +6101,5 @@ export async function deletePluginUiStorage(_pluginId: string, _key: string): Pr
+ }
+ 
+ export async function openQueryResultTempFile(_path: string): Promise<void> {
+-  throw new Error("Opening query results requires the desktop app");
++  throw new Error("鸿蒙版暂不支持用外部程序打开查询结果");
+ }
+diff --git a/apps/desktop/src/lib/backend/ohosEventMux.ts b/apps/desktop/src/lib/backend/ohosEventMux.ts
+new file mode 100644
+index 0000000000..11a4a856c5
+--- /dev/null
++++ b/apps/desktop/src/lib/backend/ohosEventMux.ts
+@@ -0,0 +1,104 @@
++/**
++ * OHOS-PATCH(0011) —— 鸿蒙单路复用 SSE 客户端（`GET /api/ohos/events`）。
++ *
++ * 鸿蒙 ArkWeb 通过明文 HTTP/1.1 访问本机 `127.0.0.1:<port>`，浏览器同源最多 6 条并发连接。
++ * 上游 Web 模式把 liveness / idle-closed / plugin / agent-progress / ssh-prompt 各自开成独立
++ * `EventSource`，会吃掉 3~5 条连接槽位，导致并发建连多个 SSH 隧道数据库时第 3、4 个请求在
++ * 浏览器连接池里排队超时。
++ *
++ * 这里在 `window.__DBX_FORCE_HTTP__` 环境下把 5 类常驻事件统一复用到唯一一条 `EventSource`，
++ * 始终为业务 `fetch` 保留至少 5 条 HTTP/1.1 并发槽位。非鸿蒙环境返回 false，完全保持上游行为。
++ */
++import { apiUrl } from "@/lib/common/webPath";
++
++export type OhosEventChannel = "liveness" | "idle_closed" | "plugin" | "agent_progress" | "ssh_prompt";
++
++export interface OhosEventSubscribeOptions {
++  onOpen?: () => void;
++  onError?: () => void;
++}
++
++const CHANNELS: readonly OhosEventChannel[] = ["liveness", "idle_closed", "plugin", "agent_progress", "ssh_prompt"];
++
++let sharedSource: EventSource | null = null;
++let subscriberCount = 0;
++
++const channelListeners = new Map<OhosEventChannel, Set<(data: string) => void>>();
++const openListeners = new Set<() => void>();
++const errorListeners = new Set<() => void>();
++
++export function isOhosForceHttp(): boolean {
++  return typeof window !== "undefined" && Boolean((window as unknown as { __DBX_FORCE_HTTP__?: boolean }).__DBX_FORCE_HTTP__);
++}
++
++function ensureSharedSource(): EventSource {
++  if (sharedSource) return sharedSource;
++  const source = new EventSource(apiUrl("/api/ohos/events"));
++  source.onopen = () => {
++    for (const cb of openListeners) {
++      try {
++        cb();
++      } catch {
++        /* ignore subscriber callback error */
++      }
++    }
++  };
++  source.onerror = () => {
++    for (const cb of errorListeners) {
++      try {
++        cb();
++      } catch {
++        /* ignore subscriber callback error */
++      }
++    }
++  };
++  for (const channel of CHANNELS) {
++    source.addEventListener(channel, (rawEvent) => {
++      const data = (rawEvent as MessageEvent<string>).data;
++      const listeners = channelListeners.get(channel);
++      if (!listeners || listeners.size === 0) return;
++      for (const cb of listeners) {
++        try {
++          cb(data);
++        } catch {
++          /* isolate subscriber errors across multiplexed channels */
++        }
++      }
++    });
++  }
++  sharedSource = source;
++  return source;
++}
++
++export function subscribeOhosEvent(channel: OhosEventChannel, onData: (data: string) => void, options?: OhosEventSubscribeOptions): () => void {
++  let set = channelListeners.get(channel);
++  if (!set) {
++    set = new Set();
++    channelListeners.set(channel, set);
++  }
++  set.add(onData);
++  if (options?.onOpen) openListeners.add(options.onOpen);
++  if (options?.onError) errorListeners.add(options.onError);
++  subscriberCount += 1;
++
++  const source = ensureSharedSource();
++  if (options?.onOpen && source.readyState === EventSource.OPEN) {
++    queueMicrotask(() => {
++      if (openListeners.has(options.onOpen!)) options.onOpen!();
++    });
++  }
++
++  let disposed = false;
++  return () => {
++    if (disposed) return;
++    disposed = true;
++    set?.delete(onData);
++    if (options?.onOpen) openListeners.delete(options.onOpen);
++    if (options?.onError) errorListeners.delete(options.onError);
++    subscriberCount = Math.max(0, subscriberCount - 1);
++    if (subscriberCount === 0 && sharedSource) {
++      sharedSource.close();
++      sharedSource = null;
++    }
++  };
++}
+diff --git a/apps/desktop/src/lib/export/databaseExport.ts b/apps/desktop/src/lib/export/databaseExport.ts
+index 498358fcc4..a313952094 100644
+--- a/apps/desktop/src/lib/export/databaseExport.ts
++++ b/apps/desktop/src/lib/export/databaseExport.ts
+@@ -127,6 +127,21 @@ export function generateDatabaseExportId(): string {
+ }
+ 
+ export function shouldUseDatabaseBackupSnapshot(databaseType: DatabaseType | undefined, includeData: boolean, desktopRuntime: boolean): boolean {
++  // OHOS-PATCH(0011) 鸿蒙宿主没有「一致性备份快照」这条链路，必须在源头关掉。
++  //
++  // 判据为什么是 __DBX_FORCE_HTTP__ 而不是 desktopRuntime：宿主为了放开一票
++  // desktopOnly 门注入了 __TAURI_INTERNALS__，所以 isTauriRuntime() 在鸿蒙上恒为 true，
++  // desktopRuntime 这个入参区分不开「真桌面」和「鸿蒙」。而 __DBX_FORCE_HTTP__ 的语义
++  // 正是「后端访问层被钉在 HTTP 分支」（见 lib/backend/api.ts 的 getBackend）。
++  //
++  // 为什么不能只在 http.ts 里把桩改掉：dbx-web 根本没有 begin-snapshot / rollback 路由
++  // （只有 /export/database 那 4 条），快照会话开不出来；而 rollbackManualTransaction
++  // 同样是桩。于是 enabled=true 时导出在 begin 那一步就抛错，把本来能成功的导出整体
++  // 打断 —— 2026-12-08 用户实测「导出失败: 鸿蒙版暂不支持一致性备份快照」。
++  //
++  // 关掉之后 snapshotSessionId 为 undefined，后端 `if let Some(..)` 自然跳过，
++  // 导出照常完成，只是不带 REPEATABLE READ 一致性视图（与 web 模式行为一致）。
++  if (Boolean((globalThis as Record<string, unknown>).__DBX_FORCE_HTTP__)) return false;
+   return desktopRuntime && includeData && (databaseType === "mysql" || databaseType === "postgres");
+ }
+ 
+diff --git a/apps/desktop/src/stores/settingsStore.ts b/apps/desktop/src/stores/settingsStore.ts
+index 1137882cd1..18a2dba35d 100644
+--- a/apps/desktop/src/stores/settingsStore.ts
++++ b/apps/desktop/src/stores/settingsStore.ts
+@@ -12,6 +12,7 @@ import { defaultBackgroundImageSettings, normalizeBackgroundImageSettings, type
+ import * as api from "@/lib/backend/api";
+ import { setDebugLoggingEnabled } from "@/lib/backend/debugLog";
+ import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
++import { isHarmonyPhone } from "@/lib/backend/harmonyPhone";
+ import { type ColumnFormatterConfig, type CustomColumnFormatterConfig, normalizeColumnFormatter, normalizeCustomColumnFormatter, normalizeGlobalDateTimePattern } from "@/lib/dataGrid/columnFormatter";
+ import { type BooleanCellValueStyle, normalizeBooleanCellValueStyle } from "@/lib/dataGrid/dataGridBooleanColumn";
+ import {
+@@ -1651,6 +1652,12 @@ const EXPORT_BATCH_SIZE_DEFAULT_MIGRATION_KEY = "dbx-export-batch-size-default-m
+ const LEGACY_DEFAULT_EXPORT_BATCH_SIZE = 10000;
+ const MIN_UI_SCALE = 0.7;
+ const MAX_UI_SCALE = 2;
++/**
++ * OHOS-PATCH(0011) 手机形态的默认界面缩放（2026-12-13 韩老师定）。
++ * 直板机横屏只有 827x374vp，100% 下界面挤成一团；75% 能多显示一截内容。
++ * 0.75 也在设置页的 uiScaleOptions 里，用户随时能改回 100%。
++ */
++const PHONE_DEFAULT_UI_SCALE = 0.75;
+ 
+ export function normalizeGlobalQueryTimeoutSecs(value: unknown): number {
+   return normalizeQueryTimeoutSecs(value);
+@@ -1661,7 +1668,16 @@ export function normalizeGlobalConnectTimeoutSecs(value: unknown): number {
+ }
+ 
+ function normalizeUiScale(value: unknown): number {
+-  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_EDITOR_SETTINGS.uiScale;
++  // OHOS-PATCH(0011) 手机形态默认 75%（2026-12-13 韩老师定）。
++  // 直板机横屏只有 827x374vp，界面按 100% 排会挤成一团；75% 能多显示一截内容。
++  //
++  // 🔴 只在「用户没设置过」时生效：`typeof value !== "number"` 就是这个判据
++  // （持久化里没有这个 key → undefined）。用户显式设过的值原样尊重，
++  // 不会被我们覆盖 —— 否则手机上把缩放调回 100% 的用户一重启就被打回 75%。
++  // 非手机形态走 DEFAULT_EDITOR_SETTINGS.uiScale（1），桌面/平板零影响。
++  if (typeof value !== "number" || !Number.isFinite(value)) {
++    return isHarmonyPhone() ? PHONE_DEFAULT_UI_SCALE : DEFAULT_EDITOR_SETTINGS.uiScale;
++  }
+   return Math.min(MAX_UI_SCALE, Math.max(MIN_UI_SCALE, Math.round(value * 100) / 100));
+ }
+ 

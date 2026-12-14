@@ -1,0 +1,170 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet", "2in1"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    // INTERNET 是 normal 级权限，安装即授予、不需要运行时申请。
+    // 必须声明：后端监听回环端口、ArkWeb 访问 127.0.0.1 都走网络栈，
+    // 少了它 ArkWeb 会直接拒绝加载 http://127.0.0.1。
+    // HNP 原生包（JDK 21 运行时）。
+    //
+    // 🔴 2026-11-05 起**不再使用 HNP**（declaration 已移除）：
+    //    平板（MLR-AL10 / 7.0.0.111）上 hnp 系统服务（SA 66426）没起来，任何带 HNP 的
+    //    包都会在 installd 阶段失败（9568407 / error 8201）。已换成「JRE 当普通共享库」：
+    //    JRE 树放 libs/arm64-v8a/jre/，由 libdbx_jvm.so 在 NCP 子进程里 JNI 嵌入 JVM。
+    //    见 tools/build-ohos-jre.sh 与 tools/ohos-jvm/launcher.c。
+    //
+    // 历史（HNP 时代，留档）：签名必须用 Java 版 hap-sign-tool.jar 才会生成 signMap_，
+    // 否则报 `Libs signature not found: signMap_ size:0` → 9568407。
+    "requestPermissions": [
+      {
+        "name": "ohos.permission.INTERNET",
+        "reason": "$string:internet_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "always"
+        }
+      },
+      // 🔴 必须有：picker 给的目录/文件授权是**进程级**的，重启后同一路径一律
+      //    Operation not permitted（2026-09-19 实测：「加载 SQL 文件失败：目录不可读
+      //    /storage/Users/currentUser/测试/dbx你好 → Operation not permitted」）。
+      //    持久化到系统授权库后，每次启动再 activatePermission 激活即可恢复。
+      //    本机权限定义：availableLevel=normal、availableType=NORMAL、grantMode=system_grant
+      //    → 声明即授予，不弹窗、不需要 ACL（与 DISK 类「受限权限」不同）。
+      {
+        "name": "ohos.permission.FILE_ACCESS_PERSIST",
+        "reason": "$string:file_access_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      // ── 公共目录（Documents / Download / Desktop）直接读写 ─────────────
+      // 🔴 为什么必须有这三条：SQLite 是**文件型**数据库，库文件就是用户自己的
+      //    .db 文件，且运行中会产生 -journal/-wal 附属文件、依赖**文件级锁**保证
+      //    一致性 —— 因此必须由**应用进程直接 open 该文件**，不能靠"选择器一次性
+      //    授权"（那条通道只对宿主生效，后端 rusqlite 走 POSIX open(2) 用不上）。
+      //    实测（2026-09-26）：后端按裸路径 open 用户目录里的库 →
+      //      `failed to open file: Operation not permitted (os error 1)`（EPERM）
+      //    同一文件用有权限的通道打开则完全正常。
+      //    官方依据：《Core_File_Kit / 用户文件 / 获取并使用公共目录》——
+      //    `ohos.file.environment` 取公共目录路径 + 下列权限，
+      //    **支持三方应用在公共文件用户目录下直接进行文件访问操作**（仅 2in1）。
+      //    级别：Documents / Download 为 availableLevel=**normal**，声明 + 运行时
+      //    授权即可；Desktop 为 system_basic，需 AGC 审批 ACL。
+      //    三条均已于 2026-09-26 获批，release profile `release.p7b`
+      //    的 acls.allowed-acls 里六条齐全（含本组三条）。
+      //
+      // 📌 **产品约束：文件型数据库的库文件必须放在这三个目录里**
+      //    「文件型数据库」= 库就是磁盘上的一个文件 —— SQLite、DuckDB、加密 SQLite
+      //    （sqlcipher）以及本地 Hive 等都属于这一类，不止 SQLite 一种。
+      //    它们的库文件**只能**放在
+      //      · 文档（Documents）
+      //      · 下载（Download）
+      //      · 桌面（Desktop）
+      //    这三个标准公共目录下 —— 上面三条权限也只覆盖这三处。
+      //    放在用户自建的目录（例：/storage/Users/currentUser/测试/dbx你好/）
+      //    **任何权限都到不了**：后端按裸路径 open 会拿到
+      //      `failed to open file: Operation not permitted (os error 1)`（EPERM）
+      //    （2026-09-26 实测），因为那种位置只有"宿主经文件服务"这一条通道，
+      //    而后端 rusqlite 走 POSIX open(2) 用不上。自建目录要支持，只能由宿主
+      //    把库搬进 <dataDir>/tmp/ 再写回（见 docs/AGC-PERMISSION-APPLY.md §7，
+      //    尚未实现）。
+      //    → 界面上选择 SQLite 库路径时，应引导用户在这三个目录内选择。
+      {
+        "name": "ohos.permission.READ_WRITE_DOCUMENTS_DIRECTORY",
+        "reason": "$string:documents_dir_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY",
+        "reason": "$string:download_dir_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.READ_WRITE_DESKTOP_DIRECTORY",
+        "reason": "$string:desktop_dir_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      // 🔴 受限权限（system_basic / ACL）：2026-09-24 已在 AGC 获批，
+      //    并写进发布 profile 的 acls.allowed-acls。声明后必须用带该 ACL 的
+      //    profile 签名，否则安装/上架校验会失败。
+      //    运行时是 user_grant，首次粘贴时需 requestPermissionsFromUser 弹窗。
+      {
+        "name": "ohos.permission.READ_PASTEBOARD",
+        "reason": "$string:pasteboard_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      // 宿主标准 JVM 运行用户自配的 JDBC 驱动，即时编译需要可写可执行匿名内存。
+      {
+        "name": "ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY",
+        "reason": "$string:code_memory_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      }
+    ],
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        // 手机/平板跟随重力旋转（竖屏 + 左右横屏，不含倒置）。
+        // 数据库客户端在手机上竖着看连接列表、横着看结果表格，两个方向都要支持；
+        // 2in1 是自由窗口，这个字段对桌面形态无效（不影响现有 PC 行为）。
+        "orientation": "auto_rotation_restricted",
+        // 启动页由应用自己控制何时撤（配合 windowStage.removeStartingWindow()）：
+        // Web 首屏画出来之前一直留在屏幕上，避免中间露出空白页。
+        "metadata": [
+          {
+            "name": "enable.remove.starting.window",
+            "value": "true"
+          }
+        ],
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        "skills": [
+          {
+            "entities": ["entity.system.home"],
+            "actions": ["ohos.want.action.home"]
+          }
+        ]
+      }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "EntryBackupAbility",
+        "srcEntry": "./ets/entrybackupability/EntryBackupAbility.ets",
+        "type": "backup",
+        "exported": false,
+        "metadata": [
+          {
+            "name": "ohos.extension.backup",
+            "resource": "$profile:backup_config"
+          }
+        ]
+      }
+    ]
+  }
+}

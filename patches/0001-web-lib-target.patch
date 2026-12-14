@@ -1,0 +1,66 @@
+diff --git a/crates/dbx-web/Cargo.toml b/crates/dbx-web/Cargo.toml
+index dd88d015a5..c0850ae9a3 100644
+--- a/crates/dbx-web/Cargo.toml
++++ b/crates/dbx-web/Cargo.toml
+@@ -8,6 +8,12 @@ license = "Apache-2.0"
+ name = "dbx-web"
+ path = "src/main.rs"
+ 
++# OHOS-PATCH(0001) —— 鸿蒙沙箱禁止 execve 外来 ELF，后端只能编成 .so 由应用进程
++# dlopen，因此需要一个可被外部 crate 调用的 lib target。见 patches/REGISTRY.md。
++[lib]
++name = "dbx_web"
++path = "src/lib.rs"
++
+ [features]
+ default = ["duckdb-sidecar", "dynamodb", "mq-admin", "sqlite-sqlcipher", "system-fonts"]
+ duckdb-sidecar = ["dbx-core/duckdb-sidecar", "dbx-mcp/duckdb-sidecar"]
+diff --git a/crates/dbx-web/src/lib.rs b/crates/dbx-web/src/lib.rs
+new file mode 100644
+index 0000000000..c498c00f99
+--- /dev/null
++++ b/crates/dbx-web/src/lib.rs
+@@ -0,0 +1,16 @@
++//! OHOS-PATCH(0001) —— dbx-web 的 lib 门面。
++//!
++//! 上游只提供 `[[bin]]`。鸿蒙沙箱禁止 execve 外来 ELF，后端没法作为独立进程起，
++//! 只能编成 cdylib、由应用进程 dlopen 后在后台线程跑。所以需要一个 lib target
++//! 把 `serve()` 暴露给 `dbx_ohos_ffi`。
++//!
++//! 用 `include!` 而不是把 main.rs 拆成 lib.rs 的原因：main.rs 里有 9 个 `mod xxx;`
++//! 和 2 处 `crate::` 引用，拆文件会让 `crate::` 指向另一层作用域（症状是编译期
++//! 一堆 unresolved 路径）。`include!` 把 main.rs 原样展开在本 crate 根，作用域与
++//! bin 完全一致；而且上游改 main.rs 时本文件**一行都不用动**，补丁不会因此漂移。
++//!
++//! 代价：同一份代码会被 bin 与 lib 各编一次（dbx-web 本身不大，约 +30s）。
++
++#![allow(dead_code)] // include 进来的 `fn main()` 在 lib 里没有调用方
++
++include!("main.rs");
+diff --git a/crates/dbx-web/src/main.rs b/crates/dbx-web/src/main.rs
+index 0d89b49cfe..b74e2a7cbc 100644
+--- a/crates/dbx-web/src/main.rs
++++ b/crates/dbx-web/src/main.rs
+@@ -516,13 +517,19 @@ fn web_mcp_startup_error(error: String) -> String {
+     format!("Failed to start DBX Web: invalid Web MCP configuration: {error}")
+ }
+ 
+-async fn serve() -> Result<(), String> {
+-    tracing_subscriber::fmt()
++pub async fn serve() -> Result<(), String> { // OHOS-PATCH(0001) 让 lib target 能导出入口
++    // OHOS-PATCH(0001) try_init 而不是 init：作为 lib 被嵌进应用进程时，
++    // 宿主（dbx-ohos-ffi）会先装一个写文件的订阅器 —— 此时 init() 直接 panic：
++    //   Unable to install global subscriber: SetGlobalDefaultError(
++    //     "a global default trace dispatcher has already been set")
++    // bin 场景下进程里还没有订阅器，try_init 与 init 行为等价。
++    // 2026-10-30 真机实测：这段曾因未回写补丁而在 sync 后丢失，导致 release 包首启即崩。
++    let _ = tracing_subscriber::fmt()
+         .with_env_filter(
+             tracing_subscriber::EnvFilter::try_from_default_env()
+                 .unwrap_or_else(|_| "dbx_web=info,tower_http=info".parse().unwrap()),
+         )
+-        .init();
++        .try_init();
+ 
+     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("Failed to install rustls crypto provider");
+ 

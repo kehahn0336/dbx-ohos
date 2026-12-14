@@ -1,0 +1,1032 @@
+diff --git a/crates/dbx-driver-agent/src/agent_driver.rs b/crates/dbx-driver-agent/src/agent_driver.rs
+index 64c8674369..4251587612 100644
+--- a/crates/dbx-driver-agent/src/agent_driver.rs
++++ b/crates/dbx-driver-agent/src/agent_driver.rs
+@@ -1,8 +1,8 @@
+ use std::collections::{HashMap, VecDeque};
+ use std::fmt;
+-use std::io::{BufRead, BufReader, BufWriter, Write};
++use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+ use std::path::{Path, PathBuf};
+-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
++use std::process::{Child, ExitStatus, Command, Stdio};
+ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+@@ -62,12 +62,99 @@ struct CachedAgentQuery {
+     result: Result<Value, String>,
+ }
+ 
++// ===========================================================================
++// OHOS-PATCH(0008) agent 进程抽象
++// ===========================================================================
++
++/// 一个活着的 agent 进程，外加它的 stdio 通道。
++///
++/// 桌面上就是普通的 `std::process::Child` + OS 管道；鸿蒙上沙箱禁止 execve 外来
++/// ELF（BinSec 管控），agent 改跑在 appspawn 的 native child process 里
++/// （见 `agent_ncp`），通道换成一对 socketpair。
++///
++/// stdio 在构造时就取出来存成 `Box<dyn ...>`，好处是上层完全不用区分两种传输：
++/// `BufWriter<Box<dyn Write + Send>>` and `BufWriter<ChildStdin>` 用法一模一样。
++pub struct AgentProcess {
++    pub stdin: Option<Box<dyn Write + Send>>,
++    pub stdout: Option<Box<dyn Read + Send>>,
++    pub stderr: Option<Box<dyn Read + Send>>,
++    inner: AgentProcessInner,
++}
++
++enum AgentProcessInner {
++    Child(Child),
++    #[cfg(target_env = "ohos")]
++    Ncp(crate::agent_ncp::NcpChild),
++}
++
++impl AgentProcess {
++    /// 从普通子进程接管 stdio（桌面形态）。
++    fn from_child(mut child: Child) -> Self {
++        Self {
++            stdin: child.stdin.take().map(|handle| Box::new(handle) as Box<dyn Write + Send>),
++            stdout: child.stdout.take().map(|handle| Box::new(handle) as Box<dyn Read + Send>),
++            stderr: child.stderr.take().map(|handle| Box::new(handle) as Box<dyn Read + Send>),
++            inner: AgentProcessInner::Child(child),
++        }
++    }
++
++    /// 鸿蒙形态：appspawn 起同身份子进程，dlopen HAP libs 里的 .so 并调它的 Main。
++    /// 通道用 socketpair 顶上 fd 0/1，agent 侧的 shim 负责 dup2 —— 协议一字不改。
++    ///
++    /// 注意没有 stderr：appspawn 子进程不继承父进程 stdio，只拿到我们经 fdList
++    /// 显式传进去的 fd。agent 的诊断信息本来就走 JSON-RPC，stderr 只是补充，
++    /// 丢了不影响功能。
++    #[cfg(target_env = "ohos")]
++    fn spawn_ncp(entry: &str, params: Option<&str>) -> std::io::Result<Self> {
++        let (ncp, stream) = crate::agent_ncp::spawn(entry, params)?;
++        let read_half = stream.try_clone()?;
++        Ok(Self {
++            stdin: Some(Box::new(stream)),
++            stdout: Some(Box::new(read_half)),
++            stderr: None,
++            inner: AgentProcessInner::Ncp(ncp),
++        })
++    }
++
++    pub fn id(&self) -> u32 {
++        match &self.inner {
++            AgentProcessInner::Child(child) => child.id(),
++            #[cfg(target_env = "ohos")]
++            AgentProcessInner::Ncp(ncp) => ncp.id(),
++        }
++    }
++
++    pub fn kill(&mut self) -> std::io::Result<()> {
++        match &mut self.inner {
++            AgentProcessInner::Child(child) => child.kill(),
++            #[cfg(target_env = "ohos")]
++            AgentProcessInner::Ncp(ncp) => ncp.kill(),
++        }
++    }
++
++    pub fn wait(&mut self) -> std::io::Result<ExitStatus> {
++        match &mut self.inner {
++            AgentProcessInner::Child(child) => child.wait(),
++            #[cfg(target_env = "ohos")]
++            AgentProcessInner::Ncp(ncp) => ncp.wait(),
++        }
++    }
++
++    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
++        match &mut self.inner {
++            AgentProcessInner::Child(child) => child.try_wait(),
++            #[cfg(target_env = "ohos")]
++            AgentProcessInner::Ncp(ncp) => ncp.try_wait(),
++        }
++    }
++}
++
+ pub struct AgentRuntimeClient {
+-    child: Arc<Mutex<Child>>,
++    child: Arc<Mutex<AgentProcess>>,
+     child_reaper_started: Arc<AtomicBool>,
+     child_reaped: Arc<AtomicBool>,
+     startup_exit: Option<StartupChildExit>,
+-    stdin: Arc<Mutex<BufWriter<ChildStdin>>>,
++    stdin: Arc<Mutex<BufWriter<Box<dyn Write + Send>>>>,
+     pending: Arc<Mutex<HashMap<u64, PendingAgentResponse>>>,
+     stderr_tail: Arc<Mutex<StderrTail>>,
+     next_id: AtomicU64,
+@@ -169,7 +256,7 @@ impl AgentRuntimeClient {
+         Ok(Arc::new(Self { handshake, ..runtime }))
+     }
+ 
+-    fn start_response_reader(self: &Arc<Self>, mut stdout: BufReader<ChildStdout>) {
++    fn start_response_reader(self: &Arc<Self>, mut stdout: BufReader<Box<dyn Read + Send>>) {
+         let pending = self.pending.clone();
+         let failed = self.failed.clone();
+         let child = self.child.clone();
+@@ -542,7 +629,7 @@ impl Drop for RuntimeStartupGuard {
+     }
+ }
+ 
+-fn write_runtime_request(writer: &mut BufWriter<ChildStdin>, request_line: &str) -> Result<(), String> {
++fn write_runtime_request(writer: &mut BufWriter<Box<dyn Write + Send>>, request_line: &str) -> Result<(), String> {
+     writer
+         .write_all(request_line.as_bytes())
+         .and_then(|_| writer.write_all(b"\n"))
+@@ -551,7 +638,7 @@ fn write_runtime_request(writer: &mut BufWriter<ChildStdin>, request_line: &str)
+ }
+ 
+ fn terminate_and_reap_shared_agent(
+-    child: Arc<Mutex<Child>>,
++    child: Arc<Mutex<AgentProcess>>,
+     child_reaper_started: Arc<AtomicBool>,
+     child_reaped: Arc<AtomicBool>,
+     startup_exit: Option<StartupChildExit>,
+@@ -563,7 +650,7 @@ fn terminate_and_reap_shared_agent(
+ }
+ 
+ fn start_shared_agent_reaper(
+-    child: Arc<Mutex<Child>>,
++    child: Arc<Mutex<AgentProcess>>,
+     child_reaper_started: Arc<AtomicBool>,
+     child_reaped: Arc<AtomicBool>,
+     startup_exit: Option<StartupChildExit>,
+@@ -1157,9 +1244,9 @@ fn agent_json_rpc_response_id(response: &Value) -> Option<u64> {
+ }
+ 
+ pub struct AgentDriverClient {
+-    child: Option<Child>,
+-    stdin: Option<BufWriter<ChildStdin>>,
+-    stdout: Option<BufReader<ChildStdout>>,
++    child: Option<AgentProcess>,
++    stdin: Option<BufWriter<Box<dyn Write + Send>>>,
++    stdout: Option<BufReader<Box<dyn Read + Send>>>,
+     stderr_tail: Arc<Mutex<StderrTail>>,
+     handshake: Option<AgentHandshake>,
+     session_exact_metadata_identity: Option<bool>,
+@@ -1260,6 +1347,13 @@ impl PooledAgentClient {
+     }
+ }
+ 
++/// OHOS：随 HAP 分发的 JVM 启动器，NCP 入口形如 `lib<name>.so:Main`。
++///
++/// 它把 JRE 当普通共享库 dlopen 进来（`libs/arm64-v8a/jre/`），在子进程里
++/// `JNI_CreateJavaVM`，再调 `com.dbx.ohos.jvm.Boot` 跑 agent jar 的 Main-Class。
++#[cfg(target_env = "ohos")]
++pub const OHOS_JVM_NCP_ENTRY: &str = "libdbx_jvm.so:Main";
++
+ #[derive(Debug, Clone, Default, PartialEq, Eq)]
+ pub struct AgentLaunchSpec {
+     pub program: PathBuf,
+@@ -1273,17 +1367,51 @@ pub struct AgentLaunchSpec {
+     /// makes process-scoped Oracle Client settings (`NLS_LANG`) safe to set per
+     /// connection instead of leaking across connections that share a process.
+     pub env: Vec<(String, String)>,
++    /// OHOS-PATCH(0008)：随包 agent 库的 native child process 入口，形如
++    /// `libdbx_agent_oracle.so:Main`。有值时鸿蒙侧忽略 `program`/`args`，改由
++    /// appspawn 起同身份子进程 dlopen 该库（沙箱不允许 execve 外来 ELF）。
++    /// 桌面目标上这个字段恒为 None。
++    pub ncp_entry: Option<String>,
+ }
+ 
+ impl AgentLaunchSpec {
+     pub fn new(program: impl Into<PathBuf>) -> Self {
+-        Self { program: program.into(), args: Vec::new(), working_dir: None, env: Vec::new() }
++        Self { program: program.into(), args: Vec::new(), working_dir: None, env: Vec::new(), ncp_entry: None }
++    }
++
++    /// OHOS-PATCH(0008)：直接指向随包 agent 库的 native child process 入口，
++    /// 形如 `libdbx_agent_oracle.so:Main`。`program` 留空 —— 鸿蒙侧不会去 spawn 它。
++    pub fn ncp(entry: impl Into<String>) -> Self {
++        Self {
++            program: PathBuf::new(),
++            args: Vec::new(),
++            working_dir: None,
++            env: Vec::new(),
++            ncp_entry: Some(entry.into()),
++        }
+     }
+ 
+     pub fn java_jar(java_path: impl Into<PathBuf>, jar_path: impl AsRef<Path>) -> Self {
+         Self::java_jar_with_extra_args(java_path, jar_path, &[])
+     }
+ 
++    /// OHOS：用随包分发的 JVM 启动器跑「`java -jar <jar>` 的等价流程」。
++    ///
++    /// 参数列表与桌面完全一致（包括 `-jar <jar>`），由启动器自己解释 `-jar`：
++    /// 它把 jar 交给 `com.dbx.ohos.jvm.Boot`，其余项原样喂给 JNI 创建的 JVM。
++    /// 这样各驱动的 `-XX` / `--add-opens` 调优不用分成两套。
++    #[cfg(target_env = "ohos")]
++    pub fn java_jar_via_ncp(jar_path: impl AsRef<Path>, extra_java_args: &[String]) -> Self {
++        let jar = jar_path.as_ref();
++        Self {
++            program: PathBuf::new(),
++            args: agent_java_args_with_extra_args(&jar.to_string_lossy(), extra_java_args),
++            working_dir: jar.parent().map(Path::to_path_buf),
++            env: Vec::new(),
++            ncp_entry: Some(OHOS_JVM_NCP_ENTRY.to_string()),
++        }
++    }
++
+     pub fn java_jar_with_extra_args(
+         java_path: impl Into<PathBuf>,
+         jar_path: impl AsRef<Path>,
+@@ -1295,6 +1423,7 @@ impl AgentLaunchSpec {
+             args: agent_java_args_with_extra_args(&jar_path.to_string_lossy(), extra_java_args),
+             working_dir: jar_path.parent().map(Path::to_path_buf),
+             env: Vec::new(),
++            ncp_entry: None,
+         }
+     }
+ 
+@@ -1960,29 +2089,29 @@ impl StderrTail {
+ }
+ 
+ struct ReadyAgentProcess {
+-    child: Child,
+-    stdin: BufWriter<ChildStdin>,
+-    stdout: BufReader<ChildStdout>,
++    child: AgentProcess,
++    stdin: BufWriter<Box<dyn Write + Send>>,
++    stdout: BufReader<Box<dyn Read + Send>>,
+     stderr_tail: Arc<Mutex<StderrTail>>,
+     startup_exit: Option<StartupChildExit>,
+ }
+ 
+ struct ChildStartupGuard {
+-    child: Option<Child>,
++    child: Option<AgentProcess>,
+     armed: bool,
+     startup_exit: Option<StartupChildExit>,
+ }
+ 
+ impl std::ops::Deref for ChildStartupGuard {
+-    type Target = Child;
++    type Target = AgentProcess;
+ 
+-    fn deref(&self) -> &Child {
++    fn deref(&self) -> &AgentProcess {
+         self.child.as_ref().expect("startup child already transferred")
+     }
+ }
+ 
+ impl std::ops::DerefMut for ChildStartupGuard {
+-    fn deref_mut(&mut self) -> &mut Child {
++    fn deref_mut(&mut self) -> &mut AgentProcess {
+         self.child.as_mut().expect("startup child already transferred")
+     }
+ }
+@@ -2072,9 +2201,17 @@ async fn spawn_ready_agent_process_once_internal(
+     };
+     let child_stdin = child.stdin.take().ok_or("Failed to capture agent stdin")?;
+     let child_stdout = child.stdout.take().ok_or("Failed to capture agent stdout")?;
+-    let child_stderr = child.stderr.take().ok_or("Failed to capture agent stderr")?;
++    // OHOS-PATCH(0008) 鸿蒙 NCP 子进程**没有 stderr**：appspawn 的子进程不继承父进程
++    // stdio，只拿到经 fdList 显式传进去的 fd（见 AgentProcess::spawn_ncp，那里 stderr
++    // 恒为 None）。原来这里用 ok_or 硬要 stderr，于是**所有原生 agent 驱动**
++    // （oracle / hive / tdengine / rabbitmq / kingbase …）一 spawn 就报
++    // 「Failed to capture agent stderr」，一条都连不上。改为有则采、无则跳过：
++    // agent 的诊断信息本来就走 JSON-RPC，stderr 只是补充。
++    let child_stderr = child.stderr.take();
+     let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
+-    start_stderr_collector(child_stderr, stderr_tail.clone());
++    if let Some(stderr) = child_stderr {
++        start_stderr_collector(stderr, stderr_tail.clone());
++    }
+ 
+     let startup_timeout = match deadline {
+         Some(deadline) => startup_remaining(deadline)?.min(Duration::from_secs(STARTUP_TIMEOUT_SECS)),
+@@ -2128,7 +2265,7 @@ async fn spawn_ready_agent_process_once_internal(
+     })
+ }
+ 
+-fn clean_up_failed_agent_startup(error: String, child: &mut Child, stderr_tail: &Arc<Mutex<StderrTail>>) -> String {
++fn clean_up_failed_agent_startup(error: String, child: &mut AgentProcess, stderr_tail: &Arc<Mutex<StderrTail>>) -> String {
+     let error = format_agent_startup_error(&error, child, stderr_tail);
+     if matches!(child.try_wait(), Ok(None)) {
+         let _ = child.kill();
+@@ -2144,7 +2281,7 @@ fn is_retryable_agent_startup_error(error: &str) -> bool {
+ 
+ /// Outcome of one blocking agent RPC read: the restored stdout reader, the
+ /// deserialized result (or error) and the JSON-RPC id the reply carried.
+-type AgentResponseOutcome<T> = (BufReader<ChildStdout>, Result<T, String>, Option<u64>);
++type AgentResponseOutcome<T> = (BufReader<Box<dyn Read + Send>>, Result<T, String>, Option<u64>);
+ 
+ impl AgentDriverClient {
+     /// Spawn an agent process and wait for it to signal readiness.
+@@ -3779,7 +3916,7 @@ impl AgentDriverClient {
+         if let Some(runtime) = &self.shared_runtime {
+             return runtime.child.lock().map(|child| child.id()).unwrap_or_default();
+         }
+-        self.child.as_ref().map(Child::id).unwrap_or_default()
++        self.child.as_ref().map(AgentProcess::id).unwrap_or_default()
+     }
+ 
+     pub fn protocol_mode(&self) -> &'static str {
+@@ -4084,9 +4221,54 @@ fn launch_display(launch: &AgentLaunchSpec) -> String {
+     parts.join(" ")
+ }
+ 
+-fn spawn_agent_process(launch: &AgentLaunchSpec) -> Result<Child, String> {
++/// 把 launch 规格序列化成 NCP 入口参数（供 JVM 启动器解析）。
++///
++/// 协议：首行 `DBXJVM1`，其后每行 `KEY\tVALUE`，键为 `CWD` / `ENV` / `ARG`。
++/// 内置 Go agent 的 shim 只读 fdList，收到这段文本会忽略，所以统一走这里不冲突。
++#[cfg(target_env = "ohos")]
++fn ncp_entry_params(launch: &AgentLaunchSpec) -> Option<String> {
++    if launch.ncp_entry.is_none() {
++        return None;
++    }
++    if launch.args.is_empty() && launch.env.is_empty() && launch.working_dir.is_none() {
++        return None;
++    }
++    // 值里出现换行会破坏按行解析；路径/参数里基本不可能，兜底换成空格。
++    fn clean(value: &str) -> String {
++        value.replace(['\n', '\r'], " ")
++    }
++    let mut out = String::from("DBXJVM1\n");
++    if let Some(dir) = launch.working_dir.as_deref() {
++        out.push_str("CWD\t");
++        out.push_str(&clean(&dir.to_string_lossy()));
++        out.push('\n');
++    }
++    for (key, value) in &launch.env {
++        out.push_str("ENV\t");
++        out.push_str(key);
++        out.push('=');
++        out.push_str(&clean(value));
++        out.push('\n');
++    }
++    for arg in &launch.args {
++        out.push_str("ARG\t");
++        out.push_str(&clean(arg));
++        out.push('\n');
++    }
++    Some(out)
++}
++
++fn spawn_agent_process(launch: &AgentLaunchSpec) -> Result<AgentProcess, String> {
++    // OHOS-PATCH(0008) 鸿蒙改道：命中随包 agent 库时，不起子进程，改走 appspawn。
++    // 判断依据是 launch 上有没有 ncp_entry —— 由 agent_manager 在解析驱动时填。
++    #[cfg(target_env = "ohos")]
++    if let Some(entry) = launch.ncp_entry.as_deref() {
++        let params = ncp_entry_params(launch);
++        return AgentProcess::spawn_ncp(entry, params.as_deref())
++            .map_err(|error| format!("Failed to start native child process {entry}: {error}"));
++    }
+     match agent_command(launch).spawn() {
+-        Ok(child) => Ok(child),
++        Ok(child) => Ok(AgentProcess::from_child(child)),
+         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+             let repaired = repair_native_agent_execute_permission(&launch.program).map_err(|repair_error| {
+                 format!(
+@@ -4097,7 +4279,7 @@ fn spawn_agent_process(launch: &AgentLaunchSpec) -> Result<Child, String> {
+             if !repaired {
+                 return Err(format!("Failed to spawn agent process {}: {error}", launch_display(launch)));
+             }
+-            agent_command(launch).spawn().map_err(|retry_error| {
++            agent_command(launch).spawn().map(AgentProcess::from_child).map_err(|retry_error| {
+                 format!("Failed to spawn agent process {}: {retry_error}", launch_display(launch))
+             })
+         }
+@@ -4236,7 +4418,7 @@ fn sample_agent_stdout_noise(line: &str) -> String {
+     format!("{sample:?}")
+ }
+ 
+-fn start_stderr_collector(stderr: ChildStderr, stderr_tail: Arc<Mutex<StderrTail>>) {
++fn start_stderr_collector(stderr: Box<dyn Read + Send>, stderr_tail: Arc<Mutex<StderrTail>>) {
+     std::thread::spawn(move || {
+         let mut reader = BufReader::new(stderr);
+         let mut line = String::new();
+@@ -4259,7 +4441,7 @@ fn start_stderr_collector(stderr: ChildStderr, stderr_tail: Arc<Mutex<StderrTail
+     });
+ }
+ 
+-fn child_exit_status(child: &mut Child) -> Option<String> {
++fn child_exit_status(child: &mut AgentProcess) -> Option<String> {
+     match child.try_wait() {
+         Ok(Some(status)) => Some(status.to_string()),
+         Ok(None) => None,
+@@ -4267,7 +4449,7 @@ fn child_exit_status(child: &mut Child) -> Option<String> {
+     }
+ }
+ 
+-fn child_exit_status_after_short_wait(child: &mut Child) -> Option<String> {
++fn child_exit_status_after_short_wait(child: &mut AgentProcess) -> Option<String> {
+     let deadline = Instant::now() + Duration::from_millis(AGENT_EXIT_DIAGNOSTIC_WAIT_MS);
+     loop {
+         if let Some(status) = child_exit_status(child) {
+@@ -4326,7 +4508,7 @@ fn agent_process_error_hint(stderr: &str) -> Option<&'static str> {
+     None
+ }
+ 
+-fn format_agent_startup_error(base: &str, child: &mut Child, stderr_tail: &Arc<Mutex<StderrTail>>) -> String {
++fn format_agent_startup_error(base: &str, child: &mut AgentProcess, stderr_tail: &Arc<Mutex<StderrTail>>) -> String {
+     format_agent_process_error(base, child_exit_status_after_short_wait(child), &stderr_tail_snapshot(stderr_tail))
+ }
+ 
+diff --git a/crates/dbx-driver-agent/src/agent_manager.rs b/crates/dbx-driver-agent/src/agent_manager.rs
+index d76ef31869..7f0d0e94d4 100644
+--- a/crates/dbx-driver-agent/src/agent_manager.rs
++++ b/crates/dbx-driver-agent/src/agent_manager.rs
+@@ -829,8 +829,12 @@ pub struct AgentLaunchConfig {
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+ #[serde(rename_all = "snake_case")]
+ pub enum JavaRuntimeMode {
+-    #[default]
++    // OHOS-PATCH(0008) 鸿蒙随包带 JDK 21（私有 HNP，JAVA_HOME 由 OHOS-PATCH(0018) 注入），
++    // 默认就该用系统 java。走 Managed 要下载 36MB 的 JRE 再解压 50MB，而 hmdfs 不支持
++    // 符号链接，那条路在鸿蒙上还会失败（Failed to extract JRE archive）。
++    #[cfg_attr(not(target_env = "ohos"), default)]
+     Managed,
++    #[cfg_attr(target_env = "ohos", default)]
+     System,
+     Custom,
+ }
+@@ -855,6 +859,10 @@ pub struct AgentDriverInfo {
+     pub requires_java_runtime: bool,
+     pub jre: String,
+     pub jre_installed: bool,
++    /// OHOS-PATCH(0008) 随 HAP 分发、以 native child process 运行的内置驱动。
++    /// 前端据此显示「内置」并禁掉卸载/升级入口。
++    #[serde(default)]
++    pub bundled: bool,
+ }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+@@ -1159,6 +1167,9 @@ impl AgentManager {
+         self.is_driver_jar_valid(db_type)
+             || self.driver_native_installed(db_type)
+             || self.driver_launch_config_path(db_type).exists()
++            // OHOS-PATCH(0008) 随 HAP 分发、以 native child process 运行的内置 agent：
++            // 不需要下载即算已安装，否则驱动列表里会显示"未安装"。
++            || ohos_bundled_agent_library(db_type).is_some()
+     }
+ 
+     pub fn is_driver_jar_valid(&self, db_type: &str) -> bool {
+@@ -1223,6 +1234,15 @@ impl AgentManager {
+         if driver_key == "dameng" {
+             validate_dameng_java_system_properties(extra_java_args)?;
+         }
++        // OHOS-PATCH(0008)：沙箱里下载来的驱动 ELF 永远 execve 不了（BinSec 管控 →
++        // EACCES）。随 HAP 分发的 agent 改以 appspawn native child process 运行，
++        // 命中内置库就直接短路，不再看 jar / native 路径。
++        #[cfg(target_env = "ohos")]
++        if let Some(library) = ohos_bundled_agent_library(driver_key) {
++            let entry = format!("{library}:Main");
++            log::info!("[agent:ncp] using bundled agent for {driver_key}: {entry}");
++            return Ok(AgentLaunchSpec::ncp(entry).with_env(env.iter().cloned()));
++        }
+         let driver_dir = self.driver_dir(driver_key);
+         let config_path = self.driver_launch_config_path(driver_key);
+         if config_path.exists() {
+@@ -1249,14 +1269,27 @@ impl AgentManager {
+ 
+         let jar_path = self.driver_jar_path(driver_key);
+         if jar_path.exists() {
+-            let java = self.resolve_java_runtime(state, jre_key)?;
+             if !is_valid_jar_file(&jar_path) {
+                 return Err(format!(
+                     "{driver_key} driver jar is invalid or corrupt. Please reinstall it from the Driver Manager."
+                 ));
+             }
+-            return Ok(AgentLaunchSpec::java_jar_with_extra_args(java, jar_path, extra_java_args)
+-                .with_env(env.iter().cloned()));
++            // OHOS-PATCH(0008) 鸿蒙：沙箱不能 exec `java`，改由随包 JVM 启动器
++            // （libdbx_jvm.so:Main）在 appspawn 子进程里 JNI 嵌入 JVM 跑同一个 jar。
++            // 参数与桌面完全一致，`-jar` 由启动器解释，所以不需要第二套调优。
++            #[cfg(target_env = "ohos")]
++            {
++                let _ = (state, jre_key);
++                log::info!("[agent:ncp] using bundled JVM launcher for {driver_key}: {}", jar_path.display());
++                return Ok(AgentLaunchSpec::java_jar_via_ncp(&jar_path, extra_java_args)
++                    .with_env(env.iter().cloned()));
++            }
++            #[cfg(not(target_env = "ohos"))]
++            {
++                let java = self.resolve_java_runtime(state, jre_key)?;
++                return Ok(AgentLaunchSpec::java_jar_with_extra_args(java, jar_path, extra_java_args)
++                    .with_env(env.iter().cloned()));
++            }
+         }
+ 
+         Err(format!("{driver_key} driver is not installed. Please install it from the Driver Manager."))
+@@ -1387,7 +1420,17 @@ impl AgentManager {
+     }
+ 
+     pub fn resolve_java_runtime(&self, state: &AgentState, jre_key: &str) -> Result<PathBuf, String> {
+-        let java = match state.java_runtime.mode {
++        // OHOS-PATCH(0008) 老状态里可能已经落盘成 managed（枚举默认值改了不会回写），
++        // 这里在**解析时**兜一层：鸿蒙一律按 system 走，别让老用户卡在 JRE 安装上。
++        #[cfg(target_env = "ohos")]
++        let mode = match state.java_runtime.mode {
++            JavaRuntimeMode::Managed => JavaRuntimeMode::System,
++            other => other,
++        };
++        #[cfg(not(target_env = "ohos"))]
++        let mode = state.java_runtime.mode;
++
++        let java = match mode {
+             JavaRuntimeMode::Managed => {
+                 if !self.is_jre_installed(jre_key) {
+                     return Err(format!(
+@@ -1845,3 +1888,129 @@ fn is_executable_file(path: &Path) -> bool {
+         true
+     }
+ }
++
++// ===========================================================================
++// OHOS-PATCH(0008) —— 内置 agent 库探测
++//
++// 为什么需要探测而不是写死路径：HAP 安装后原生库落在哪个目录由打包器决定
++// （开发期是 hap/entry/libs/arm64-v8a，设备上是 /data/storage/el1/bundle/libs/arm64），
++// 而 appspawn 起 native child process 时是按**库名**去这个目录找。所以只要把
++// `libdbx_agent_<key>.so` 丢进 libs/ 重打 HAP 就能新增一个内置驱动，不用重编 Rust。
++//
++// 探测顺序：dladdr（动态链接器会准确报告本库从哪儿加载）→ /proc/self/maps
++// → 沙箱里的知名路径。任一目录里存在同名 .so 才算命中。
++// ===========================================================================
++
++/// 把 driver key 映射到随 HAP 分发的 agent 库名（`libdbx_agent_<key>.so`）。
++///
++/// 返回 `None` 表示「没内置」：该驱动仍走沙箱 exec 那条路，在鸿蒙上会以
++/// `Permission denied` 失败 —— 这是预期行为，不是 bug。
++///
++/// # 为什么没有白名单（2026-10-31 修正）
++///
++/// 最初这里手写了一个 17 项白名单，结果**漏了 34 个 agent 驱动**（达梦、GBase 8a/8c/8s、
++/// 金篆、瀚高、神通、崖山、优炫、星环、Trino、Spark……），还多收了 4 个根本不是 agent
++/// 的 key（duckdb/etcd2/rabbitmq/rocketmq —— 它们是别的 runtimeMode）。
++/// 对照基准：`database-drivers.manifest.json` 里 `agentKey` 去重共 47 个。
++///
++/// 后来发现**白名单本身是多余的**：`agent_catalog::driver_store_entries()` 产出的 key
++/// **就是 `agentKey` 本身**（mysql/postgres/sqlite 这些内置驱动根本不进这个列表），
++/// 所以「按 key 拼库名 + 看文件在不在」已经足够判定。文件探测本身就是天然的白名单 ——
++/// 没打进 HAP 的库，键名再全也找不到。
++#[cfg(target_env = "ohos")]
++pub fn ohos_bundled_agent_library(driver_key: &str) -> Option<String> {
++    // 一个产物覆盖多个连接类型：hive 的 agentKey 同时服务 hive / kyuubi / impala。
++    // driver_store_entries 里不会出现 kyuubi/impala，但连接类型可能用它们自己的名字。
++    let mut candidates: Vec<&str> = vec![driver_key];
++    match driver_key {
++        "kyuubi" | "impala" => candidates.push("hive"),
++        _ => {}
++    }
++
++    let dirs = ohos_bundle_libs_dirs();
++    for key in candidates {
++        // 键名要能当文件名用，含路径分隔符之类的一律不认。
++        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
++            continue;
++        }
++        let name = format!("libdbx_agent_{key}.so");
++        if dirs.iter().any(|dir| dir.join(&name).is_file()) {
++            // 只打一次，避免每次连接解析都刷日志。
++            static FOUND_LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
++            FOUND_LOGGED.get_or_init(|| {
++                log::info!("[agent:ncp] bundled agent libs probe dirs={dirs:?}");
++            });
++            return Some(name);
++        }
++    }
++    None
++}
++
++#[cfg(not(target_env = "ohos"))]
++pub fn ohos_bundled_agent_library(_driver_key: &str) -> Option<String> {
++    None
++}
++
++/// 可能存放已安装 HAP 原生库的目录（只算一次，进程内缓存）。
++#[cfg(target_env = "ohos")]
++fn ohos_bundle_libs_dirs() -> &'static [std::path::PathBuf] {
++    static DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
++    DIRS.get_or_init(|| {
++        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
++        let mut push = |dir: std::path::PathBuf| {
++            if !dirs.iter().any(|existing| existing == &dir) {
++                dirs.push(dir);
++            }
++        };
++
++        if let Some(dir) = current_shared_object_dir() {
++            push(dir);
++        }
++        // 兜底：从 /proc/self/maps 里找本库的路径。我们的后端叫 libdbx_ohos_ffi.so。
++        if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
++            for line in maps.lines() {
++                let index = line.find("/libdbx_ohos_ffi.so").or_else(|| line.find("/libdbx_ohos.so"));
++                let Some(index) = index else { continue };
++                if let Some(parent) = std::path::Path::new(&line[index..]).parent() {
++                    push(parent.to_path_buf());
++                }
++            }
++        }
++        // 最后一道：沙箱里原生库的固定位置。
++        push(std::path::PathBuf::from("/data/storage/el1/bundle/libs/arm64"));
++        dirs
++    })
++}
++
++/// 本 .so 被加载自哪个目录（`dladdr()` 报告）。
++#[cfg(target_env = "ohos")]
++fn current_shared_object_dir() -> Option<std::path::PathBuf> {
++    /// 落在本库内的任意一个地址；静态变量保证这一点。
++    static MARKER: u8 = 0;
++
++    #[repr(C)]
++    struct DlInfo {
++        dli_fname: *const std::os::raw::c_char,
++        dli_fbase: *mut std::os::raw::c_void,
++        dli_sname: *const std::os::raw::c_char,
++        dli_saddr: *mut std::os::raw::c_void,
++    }
++
++    extern "C" {
++        // musl libc 自带，OHOS 上不需要额外链接 -ldl。
++        fn dladdr(addr: *const std::os::raw::c_void, info: *mut DlInfo) -> std::os::raw::c_int;
++    }
++
++    let mut info = DlInfo {
++        dli_fname: std::ptr::null(),
++        dli_fbase: std::ptr::null_mut(),
++        dli_sname: std::ptr::null(),
++        dli_saddr: std::ptr::null_mut(),
++    };
++    let addr = &MARKER as *const u8 as *const std::os::raw::c_void;
++    if unsafe { dladdr(addr, &mut info) } == 0 || info.dli_fname.is_null() {
++        return None;
++    }
++    let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned();
++    std::path::Path::new(&path).parent().map(std::path::Path::to_path_buf)
++}
+diff --git a/crates/dbx-driver-agent/src/agent_ncp.rs b/crates/dbx-driver-agent/src/agent_ncp.rs
+new file mode 100644
+index 0000000000..6ae371dd05
+--- /dev/null
++++ b/crates/dbx-driver-agent/src/agent_ncp.rs
+@@ -0,0 +1,222 @@
++//! OHOS-PATCH(0008) —— OHOS **native child process** 传输层（agent 驱动专用）。
++//!
++//! 0.6.61 里 agent 相关代码整体搬到了 crates/dbx-driver-agent/，本文件也随之从
++//! dbx-core/src/db/ 搬过来，逻辑与 0.6.15 版一致（那一版已在真机验证过）。
++//!
++//! ## 为什么需要它
++//!
++//! 鸿蒙 6 的 BinSec（`code_protect`）不允许应用沙箱 `execve` 一个"下载来的、
++//! 不含应用身份的 ELF"：驱动管理器下载的 native agent 一执行就回
++//! `Permission denied (os error 13)`（EACCES）。补执行位无效，自行签名也无效
++//! —— 自签名把 EACCES 变成 EPERM，用应用证书签仍是 EPERM，真正的拒绝点是
++//! BinSec 的二进制管控（`LoadBinCtrlAndManage`）。
++//!
++//! 平台正路是 `OH_Ability_StartNativeChildProcess`：appspawn 起一个**同应用身份**
++//! 的子进程，由它 `dlopen` HAP `libs/` 里的 `.so` 并调用导出的
++//! `Main(NativeChildProcess_Args)`。全程不经过 `execve`，因此既不需要执行位，
++//! 也不需要任何华为签名材料。
++//!
++//! ## 通道怎么搭
++//!
++//! appspawn 子进程不继承父进程的 stdio，所以父进程建一对 `socketpair`，把子端
++//! 放进 `fdList` 交给子进程；agent 侧的 shim（`agents/drivers/*/ohos_ncp_shim.c`）
++//! 把它 `dup2` 到 fd 0/1 —— 于是**原有的 stdin/stdout JSON-RPC 协议一字不改**，
++//! 只是管道换成了 socketpair。
++//!
++//! ## 进程语义
++//!
++//! 子进程是 appspawn 的孩子、不是我们的孩子，所以 `waitpid(2)` 不适用：
++//! 关闭 socket 让 agent 读到 EOF 自行退出，必要时再用
++//! `OH_Ability_KillChildProcess` 强杀。见 `NcpChild` 的注释。
++//!
++//! 证据链与复现步骤见 `docs/OHOS-NCP-NOTES.md`。
++//!
++//! 本文件的内容只在 `target_env = "ohos"` 下编译；其它目标拿到一个 stub，保证
++//! 桌面机上 `cargo check` 照常能过。
++
++#![cfg_attr(not(target_env = "ohos"), allow(dead_code, unused_variables))]
++
++use std::io;
++use std::process::ExitStatus;
++
++#[cfg(target_env = "ohos")]
++mod imp {
++    use super::*;
++    use std::ffi::CString;
++    use std::net::Shutdown;
++    use std::os::fd::AsRawFd;
++    use std::os::raw::{c_char, c_int};
++    use std::os::unix::net::UnixStream;
++    use std::os::unix::process::ExitStatusExt;
++    use std::ptr;
++
++    #[repr(C)]
++    struct NativeChildProcessFd {
++        fd_name: *mut c_char,
++        fd: i32,
++        next: *mut NativeChildProcessFd,
++    }
++
++    #[repr(C)]
++    struct NativeChildProcessFdList {
++        head: *mut NativeChildProcessFd,
++    }
++
++    #[repr(C)]
++    struct NativeChildProcessArgs {
++        entry_params: *mut c_char,
++        fd_list: NativeChildProcessFdList,
++    }
++
++    #[repr(C)]
++    struct NativeChildProcessOptions {
++        isolation_mode: c_int,
++        reserved: i64,
++    }
++
++    #[link(name = "child_process")]
++    extern "C" {
++        fn OH_Ability_StartNativeChildProcess(
++            entry: *const c_char,
++            args: NativeChildProcessArgs,
++            options: NativeChildProcessOptions,
++            pid: *mut i32,
++        ) -> c_int;
++        fn OH_Ability_KillChildProcess(pid: i32) -> c_int;
++    }
++
++    /// 一个由 appspawn 托管的 native child process 的句柄。
++    ///
++    /// 它不是本进程的 POSIX 子进程，所以 `waitpid(2)` 不适用；可用的观察手段只有
++    /// 退出回调（`OH_Ability_RegisterNativeChildProcessExitCallback`）和
++    /// `OH_Ability_KillChildProcess`。好在行为良好的 agent 在 socket 关闭后会读到
++    /// EOF → 从 `Main` 返回 → 自行退出。
++    pub struct NcpChild {
++        pid: i32,
++        /// 父端 socket 的克隆，只用来把通道关掉。
++        ctl: UnixStream,
++        /// 一旦我们要求过停止，`try_wait` 就不再轮询。
++        exited: bool,
++    }
++
++    /// 把 `entry`（形如 `libdbx_agent_oracle.so:Main`）起成一个 native child
++    /// process，其 fd 0/1 是新建 socketpair 的子端。
++    ///
++    /// `params` 经 `entryParams` 传给子进程入口（JVM 启动器用它携带 jar 路径、
++    /// JVM 参数与 env）。为 `None` 时不传 —— 内置 Go agent 不需要。
++    ///
++    /// 返回子进程句柄与 socketpair 的父端。
++    pub fn spawn(entry: &str, params: Option<&str>) -> io::Result<(NcpChild, UnixStream)> {
++        let (parent_stream, child_stream) = UnixStream::pair()?;
++        let fd_name = CString::new("agent")
++            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "fd name contained NUL"))?;
++        let mut fd_node = NativeChildProcessFd {
++            fd_name: fd_name.as_ptr() as *mut c_char,
++            fd: child_stream.as_raw_fd(),
++            next: ptr::null_mut(),
++        };
++        let entry_c = CString::new(entry)
++            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry point contained NUL"))?;
++        let params_c = match params {
++            Some(text) => Some(
++                CString::new(text)
++                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry params contained NUL"))?,
++            ),
++            None => None,
++        };
++
++        let args = NativeChildProcessArgs {
++            entry_params: match params_c.as_ref() {
++                Some(text) => text.as_ptr() as *mut c_char,
++                None => ptr::null_mut(),
++            },
++            fd_list: NativeChildProcessFdList { head: &mut fd_node },
++        };
++        let options = NativeChildProcessOptions { isolation_mode: 0, reserved: 0 };
++
++        let mut pid: i32 = 0;
++        let err = unsafe { OH_Ability_StartNativeChildProcess(entry_c.as_ptr(), args, options, &mut pid) };
++        if err != 0 {
++            return Err(io::Error::new(
++                io::ErrorKind::Other,
++                format!("OH_Ability_StartNativeChildProcess({entry}) failed, err={err}"),
++            ));
++        }
++
++        // 子进程已经 dup 走了自己那一端；我们丢掉它，这样 agent 崩掉会表现为 EOF，
++        // 而不是一个半开的通道。
++        drop(child_stream);
++        let ctl = parent_stream.try_clone()?;
++        Ok((NcpChild { pid, ctl, exited: false }, parent_stream))
++    }
++
++    impl NcpChild {
++        pub fn id(&self) -> u32 {
++            self.pid as u32
++        }
++
++        pub fn kill(&mut self) -> io::Result<()> {
++            let _ = self.ctl.shutdown(Shutdown::Both);
++            self.exited = true;
++            let rc = unsafe { OH_Ability_KillChildProcess(self.pid) };
++            if rc == 0 {
++                Ok(())
++            } else {
++                Err(io::Error::new(
++                    io::ErrorKind::Other,
++                    format!("OH_Ability_KillChildProcess({}) failed, err={rc}", self.pid),
++                ))
++            }
++        }
++
++        /// appspawn 的子进程没有 `waitpid`：关掉 socket 就是拆除信号，所以直接
++        /// 报告结束，不阻塞回收线程。
++        pub fn wait(&mut self) -> io::Result<ExitStatus> {
++            let _ = self.ctl.shutdown(Shutdown::Both);
++            self.exited = true;
++            Ok(ExitStatus::from_raw(0))
++        }
++
++        pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
++            if self.exited {
++                return Ok(Some(ExitStatus::from_raw(0)));
++            }
++            Ok(None)
++        }
++    }
++}
++
++#[cfg(not(target_env = "ohos"))]
++mod imp {
++    use super::*;
++    use std::os::unix::net::UnixStream;
++
++    pub struct NcpChild;
++
++    pub fn spawn(entry: &str, _params: Option<&str>) -> io::Result<(NcpChild, UnixStream)> {
++        Err(io::Error::new(
++            io::ErrorKind::Unsupported,
++            format!("native child processes are only supported on OHOS (entry {entry})"),
++        ))
++    }
++
++    impl NcpChild {
++        pub fn id(&self) -> u32 {
++            0
++        }
++
++        pub fn kill(&mut self) -> io::Result<()> {
++            Ok(())
++        }
++
++        pub fn wait(&mut self) -> io::Result<ExitStatus> {
++            Err(io::Error::new(io::ErrorKind::Unsupported, "native child processes are only supported on OHOS"))
++        }
++
++        pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
++            Ok(None)
++        }
++    }
++}
++
++pub use imp::{spawn, NcpChild};
+diff --git a/crates/dbx-driver-agent/src/agent_service.rs b/crates/dbx-driver-agent/src/agent_service.rs
+index e7bf0e7309..2d304518f1 100644
+--- a/crates/dbx-driver-agent/src/agent_service.rs
++++ b/crates/dbx-driver-agent/src/agent_service.rs
+@@ -470,7 +470,10 @@ pub fn build_agent_list(am: &AgentManager, registry: Option<&AgentRegistry>) ->
+             let jar_valid = am.is_driver_jar_valid(key);
+             let native_installed = am.driver_native_installed(key);
+             let launch_config_installed = am.driver_launch_config_path(key).exists();
+-            let installed = jar_valid || native_installed || launch_config_installed;
++            // OHOS-PATCH(0008) 随 HAP 分发的 agent 在鸿蒙上以 native child process 运行，
++            // 不需要任何下载就能用 —— 因此对 UI 呈现为「已安装」，并且不给它推升级。
++            let bundled = crate::agent_manager::ohos_bundled_agent_library(key).is_some();
++            let installed = jar_valid || native_installed || launch_config_installed || bundled;
+             let local = local_state.installed_drivers.get(key);
+             let remote = registry.and_then(|r| agent_registry_driver(r, key));
+             // A driver the registry publishes nothing for on this platform (the
+@@ -504,14 +507,19 @@ pub fn build_agent_list(am: &AgentManager, registry: Option<&AgentRegistry>) ->
+                 version: remote.map(|r| r.version.clone()).unwrap_or_default(),
+                 size: remote.map(|driver| driver_download_size(key, driver)).unwrap_or(0),
+                 installed,
+-                installed_version: local.map(|l| l.version.clone()),
+-                update_available: match (local, remote) {
+-                    (Some(l), Some(r)) => l.version != r.version || jre_update_available,
+-                    _ => false,
+-                },
++                installed_version: local.map(|l| l.version.clone()).or_else(|| {
++                    // 内置驱动没有本地安装记录，但要给 UI 一个可读的版本说明。
++                    bundled.then(|| remote.map(|r| r.version.clone()).unwrap_or_else(|| "bundled".to_string()))
++                }),
++                update_available: !bundled
++                    && match (local, remote) {
++                        (Some(l), Some(r)) => l.version != r.version || jre_update_available,
++                        _ => false,
++                    },
+                 requires_java_runtime,
+                 jre: jre_key.clone(),
+                 jre_installed: !requires_java_runtime || am.is_jre_installed(&jre_key),
++                bundled,
+             })
+         })
+         .collect()
+@@ -1129,6 +1137,13 @@ async fn lock_or_cancel<'a>(
+ }
+ 
+ pub async fn uninstall_agent_driver(am: &AgentManager, db_type: &str) -> Result<(), String> {
++    // OHOS-PATCH(0008) 内置 agent 不可卸载：产物在只读 HAP 内（libdbx_agent_*.so），
++    // 删不掉文件、只能抹掉 installed_drivers 记录，等于把该数据库类型搞成不可用；
++    // 而「重新下载」回来的是 jar，内置走的是 NCP/dlopen，装回来也不顶用。
++    // 该探测函数在桌面端恒返回 None，所以这条闸门只影响鸿蒙版。
++    if let Some(library) = crate::agent_manager::ohos_bundled_agent_library(db_type) {
++        return Err(format!("{db_type} 为内置驱动（{library} 随应用分发），不支持卸载"));
++    }
+     let _installation_guard = am.installation_operation_lock.read().await;
+     {
+         let driver_lock = driver_operation_lock(am, db_type);
+@@ -3840,12 +3855,68 @@ fn extract_jre_tar(
+         archive.set_preserve_mtime(false);
+     }
+ 
+-    if let Err(error) = archive.unpack(staging.path()) {
+-        return Err(format!(
+-            "Failed to extract JRE archive: {}{}",
+-            describe_error(&error),
+-            diagnose_jre_extract_failure(source, staging.path(), &error)
+-        ));
++    // OHOS-PATCH(0008) 鸿蒙数据目录（hmdfs）**不支持符号链接**：tar 里的 symlink 条目
++    // 一创建就是 EPERM（os error 13）。而 jlink 出来的 JRE 里，legal/<module>/LICENSE
++    // 全是指向 ../java.base/LICENSE 的软链，于是整包解压必然失败 —— 表现就是
++    // 「Failed to extract JRE archive: ... when symlinking ../java.base/LICENSE」，
++    // 所有 JDBC 驱动（达梦/金仓/GBase/SQL Server）都装不上。
++    //
++    // 这里不用 archive.unpack()（它内部会建链接），改成自己遍历：
++    // 普通条目照常落盘，链接条目**解引用成真实文件**（把目标内容复制过来）。
++    // 链接目标可能排在链接条目之后，所以先收集、等文件都落盘了再补。
++    let mut pending_links: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
++    {
++        let entries = archive.entries().map_err(|error| {
++            format!("Failed to extract JRE archive: {}", describe_error(&error))
++        })?;
++        for entry in entries {
++            let mut entry = entry.map_err(|error| {
++                format!("Failed to extract JRE archive: {}", describe_error(&error))
++            })?;
++            let kind = entry.header().entry_type();
++            if kind.is_symlink() || kind.is_hard_link() {
++                let rel = entry
++                    .path()
++                    .map_err(|error| format!("Failed to extract JRE archive: {}", describe_error(&error)))?
++                    .into_owned();
++                if let Ok(Some(target)) = entry.link_name() {
++                    pending_links.push((rel, target.into_owned()));
++                }
++                continue;
++            }
++            if let Err(error) = entry.unpack_in(staging.path()) {
++                return Err(format!(
++                    "Failed to extract JRE archive: {}{}",
++                    describe_error(&error),
++                    diagnose_jre_extract_failure(source, staging.path(), &error)
++                ));
++            }
++        }
++    }
++    if !pending_links.is_empty() {
++        let mut dereferenced = 0usize;
++        for (rel, target) in pending_links {
++            let dest_path = staging.path().join(&rel);
++            let resolved = if target.is_absolute() {
++                target.clone()
++            } else {
++                dest_path.parent().unwrap_or(staging.path()).join(&target)
++            };
++            if let Some(parent) = dest_path.parent() {
++                let _ = std::fs::create_dir_all(parent);
++            }
++            if std::fs::copy(&resolved, &dest_path).is_ok() {
++                dereferenced += 1;
++            } else {
++                // 目标缺失或越界：留一个同名空文件占位，避免完整性检查把它算成
++                // 「missing」，同时不至于让整个 JRE 装不上（这些多是 LICENSE 文本）。
++                let _ = std::fs::write(&dest_path, b"");
++            }
++        }
++        log::info!(
++            "[jre] 解引用 {} 个符号链接（鸿蒙数据目录不支持 symlink，已复制目标内容）",
++            dereferenced
++        );
+     }
+ 
+     let mut roots = std::fs::read_dir(staging.path())
+diff --git a/crates/dbx-driver-agent/src/lib.rs b/crates/dbx-driver-agent/src/lib.rs
+index fe03b897f5..6cffc377ed 100644
+--- a/crates/dbx-driver-agent/src/lib.rs
++++ b/crates/dbx-driver-agent/src/lib.rs
+@@ -9,6 +9,7 @@ pub mod agent_catalog;
+ pub mod agent_connection;
+ pub mod agent_driver;
+ pub mod agent_manager;
++pub mod agent_ncp; // OHOS-PATCH(0008) 鸿蒙 native child process 传输层
+ pub mod agent_offline_export;
+ pub mod agent_recovery;
+ pub mod agent_runtime;

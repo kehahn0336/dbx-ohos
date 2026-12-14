@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "fzstd": "^0.1.1",
+    "tar-stream": "^3.2.2",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
+  }
+}

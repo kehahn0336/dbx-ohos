@@ -1,0 +1,216 @@
+# dbx-ohos · 忽略规则
+#
+# 原则：只存"重建 / 追溯所必需"的东西。
+# 上游 dbx 源码有独立仓库（见 git-dbx.sh），4 GB 的 target 不进这里。
+
+# ---- 上游 dbx 源码：独立 git 仓库，由 git-dbx.sh 管理 ----
+/dbx/
+
+# ---- 工具链与依赖缓存（可重建，上百 MB）----
+# ⚠️ 必须写成 `/cargo-home/*` 再排除单个文件：写成 `/cargo-home/`（目录级忽略）时
+#    git 根本不会进这个目录，下面的 `!` 例外形同虚设（2026-09-19 踩过：
+#    remap 配置以为提交了，其实没进库）。
+/cargo-home/*
+/toolbin/
+# 例外：cargo 配置是手写的（linker / rustflags / 路径抹除都在这），必须入库 ——
+# 少了它，重编出来的产物会重新带上本机绝对路径（见 docs/OHOS-STORE-SUBMIT.md §0）
+!/cargo-home/config.toml
+
+# ---- 上游源码包（可重新下载）----
+/dbx-main.tar.gz
+
+# ---- 构建产物 ----
+target/
+build/
+.hvigor/
+.cxx/
+node_modules/
+oh_modules/
+*.log
+
+# ---- 交付包：DBX_Desktop-<版本号>-<模式>[-unsigned].hap（单个 ~85MB，可重建）----
+/release/
+
+# ---- 后端交付产物：由 `sh build.sh ffi` + `sh sync-ffi.sh` 重建，55 MB ----
+/hap/entry/libs/
+
+# ---- spike 的生成物：探针 ELF / .so、编译中间件、测试数据库 ----
+/spike/*/target/
+/spike/*/out/
+/spike/*/web/
+/spike/hosttest/data/
+/spike/hosttest/*-data/
+/spike/libtest/
+/spike/cppcheck/
+/spike/dlopen-probe
+*.o
+
+# ---- 前端产物：由 upstream/ 的包解出（tools/pack-webui.py），可重新下载 ----
+/upstream/*.tar.gz
+/upstream/browser-static/
+
+# ---- 小工具产物 ----
+/tools/bin/
+# Python 字节码缓存（tools/*.py 运行时生成，可重建）
+__pycache__/
+*.pyc
+
+# ---- 临时与备份 ----
+*.bak
+tmp/
+/Material/上架材料/
+
+# 驱动调查的一次性产物（可随时用 CNB/dl.dbxio.com 重新拉）
+probe-*
+xugu-native.tar.zst
+
+# exec 探针的设备侧原始报告要留档（上面的 *.log 会误伤它）
+!spike/exec-probe/report/*.log
+
+# exec 探针的编译产物（spike/exec-probe/build.sh 可重建）
+spike/exec-probe/out/
+
+# JRE 归档（36MB，可随时从 CNB / dl.dbxio.com 重拉）
+jre21-linux-aarch64.tar.zst
+
+# 驱动诊断产物（spike/diag/）：诊断日志留档，驱动二进制可随时从设备重取
+spike/diag/*.jar
+spike/diag/oracle-agent
+!spike/diag/*.log
+
+# 本机靶场（spike/diag/local-lab.mjs up 生成）：
+#   h2-agent.jar / h2-2.4.240.jar（可从设备取回或 Maven 重下）
+#   h2data/ redis/（数据库文件）  *.pid *.log  .cfg-*.json
+# 全部可用 `node spike/diag/local-lab.mjs up` 一键重建，不入库
+spike/diag/.runtime/
+
+# Java 17 降级产物（spike/agent17/）：
+# build.mjs / handshake.mjs / teradata-agent-17.jar（交付物）入库；
+# 下面两个是从设备取回的副本与复现产物，与交付 jar 逐字节相同，不入库
+spike/agent17/device-agent.jar
+spike/agent17/repro.jar
+spike/agent17/.work-*/
+
+# 一次性实验产物：证明「只改 class major 两个字节就够」，可由 vpatch-exp.mjs 重生成
+spike/agent17/teradata-agent-vpatch.jar
+spike/agent17/.verify/
+
+# 前端补丁（spike/webpatch/）：patch.mjs / repack.mjs / verify-deployed.mjs 等脚本入库，
+# 中间产物不入库 —— dist/ 由 webui.zip 解出，zip 由 tools/pack-webui.py 重打
+spike/webpatch/syntax/
+spike/webpatch/webui-new.zip
+spike/webpatch/webui-official.zip
+# orig.zip 与 git 历史里那份未打补丁的 webui.zip 逐字节相同（md5 57152ffc…），
+# webui-fixed.zip 与当前 hap/.../rawfile/webui.zip 逐字节相同（md5 e86e1231…）——
+# 两者都能从仓库取回，不重复占空间：
+#   git show <v4 之前那版>:hap/entry/src/main/resources/rawfile/webui.zip > orig.zip
+spike/webpatch/orig.zip
+spike/webpatch/orig/
+spike/webpatch/dist/
+spike/webpatch/webui-fixed.zip
+spike/webpatch/.head-webui.zip
+# 从设备取回做逐字节比对的临时副本
+spike/webpatch/.devcheck/
+
+# ---- NCP 参考实现（第三方仓库 GetZ110/dbx-ohos 的公开文件，仅供本地对照）----
+# 结论已落进 docs/OHOS-NCP-NOTES.md；保留本目录下我们自己的探针与脚本
+/spike/ncp-ref/rust/
+/spike/ncp-ref/agent/
+/spike/ncp-ref/tools/
+/spike/ncp-ref/*.md
+/spike/ncp-ref/*.diff
+/spike/ncp-ref/overlay-test/
+/spike/ncp-ref/probe/agent.so*
+
+# ---- Go 运行时 overlay 的生成物（由 tools/go_ohos_overlay.py 重建）----
+/.tmp/
+
+# ---- HNP 打包用的大件（12.6MB Java 签名器 + 24MB 已签 HNP），按需重建，不入库 ----
+#   由 tools/build-hnp-hap.sh 消费；下载/生成步骤见 docs/OHOS-ENV-NOTES.md §21.6
+/.cache/
+
+# ---- 2026-11-02：会让 `git add -A` 直接爆掉的东西 ----
+# work/ 是上游工作树（12GB，sync-upstream.sh 每次 reset 重建），**绝不能入库**
+/work/
+# 一次性构建产物（dist-061-* 的规则漏了不带连字符的这种）
+/dist-061/
+# HNP 中间物：真源在 .cache/jre21-signed.hnp，由 tools/make-jre-hnp.sh 生成
+/hap/hnp/
+/hap/entry/hnp/
+# IDE / 工具自动生成的工程配置
+/hap/.bitfun/
+/hap/.clang-tidy
+
+# ---- 签名实验残留（2026-09-18 已定论，见 docs/OHOS-NCP-NOTES.md §6.1）----
+/spike/agent17/nativesign/
+# 提交信息临时文件（用 -F 传长消息时落在这里，别提交）
+.git-msg.tmp
+
+# 解包的同业 HAP（上游对比用，不入库）
+spike/bridge/.peer-hap/
+.peer-hap/
+
+# 提交信息临时文件（避免被 git add -A 顺手带进来）
+.commit-msg.tmp
+
+# ============================================================
+# 发布前整理（2026-09-27）
+# ============================================================
+
+# ---- 签名材料：绝不入库 ----
+# signing/ 里那份是 2026-09 早期的**本地占位** profile（bundle 名还是 com.han.dbx、
+# issuer=pki_internal），不是真机证书，留着只会误导。真实签名材料在
+# ~/.ohos/config/ 与 Documents/.ohos/config/ 下，由 `sh build.sh sign`
+# （devecocli signature generate）生成或从 AGC 下载，一律不进仓库。
+/signing/
+
+# ---- 上架材料 ----
+# 只忽略截图这类可重生成的产物；**协议页必须入库** —— repack.mjs 会把它读出来
+# 打成 agreement.html 随包分发，缺了这个文件补丁管线直接失败。
+/Material/上架材料/原始截图/
+
+# ---- spike 的一次性产物：可从网络/设备重取，或跑脚本重建 ----
+# 驱动 / agent 类 jar（spike/h2-lowered.jar、spike/mongo-*.jar 等）
+/spike/*.jar
+/spike/*.tar
+/spike/*.tar.zst
+# 命令输出留档（trig.out / trigger.out）
+/spike/*.out
+# 本机 H2 靶场：h2 驱动 + 数据库文件 + 日志，可重起
+/spike/h2lab/
+# 字节码降级实验的中间工作目录
+/spike/agent17/.vpatch-*/
+# 编译出来的探针 ELF（源码是同目录的 .c，脚本可重建）
+/spike/ncp-ref/probe/ncp_probe
+/spike/ncp-ref/probe/ncp_probe.plain
+/spike/ncp-ref/probe/ncp_probe.signed
+# 设备侧取回的签名样本（spike/exec-probe/build.sh 可重生成）
+/spike/exec-probe/report/installed-signed.bin
+# 早期界面留档截图
+/spike/prev_com.han.dbx.jpg
+
+# ---- 离线驱动（AGC「不联网不可用」整改后新增的大目录，一律不入库）----
+# ① 抓取缓存：35 个 JDBC jar + 17 个 native，1.1G，tools/fetch-offline-agents.mjs 可重抓
+/spike/offline-agents/
+# ② 随包资源：400M，tools/build-offline-package.mjs 从 ① 重建
+/hap/entry/src/main/resources/resfile/
+# ③ webui.zip 解开的原始产物备份（26M），repack 前可重解
+/spike/webpatch/origx/
+# ④ 建库脚本跑出来的目录名清单
+/spike/dbdirs.txt
+# node 依赖
+/tools/node_modules/
+/spike/zstdtool/node_modules/
+
+# ---- 前端构建产物与上游镜像（都可由脚本重建，不入库）----
+# 中间产物（每次 build-frontend 一个，41M×N）
+/dist-061-*/
+/dist-frontend/
+# 上游只读镜像（git clone --mirror，660M）
+/mirror/
+# 临时目录
+/.tmp/
+
+# ---- 公开仓签名保护（从 hap/build-profile.example.json5 复制本地配置）----
+/hap/build-profile.json5
+/signing/

@@ -1,0 +1,2911 @@
+diff --git a/agents/drivers/argo-go/main.go b/agents/drivers/argo-go/main.go
+index da3216b807..27cb5cb287 100644
+--- a/agents/drivers/argo-go/main.go
++++ b/agents/drivers/argo-go/main.go
+@@ -103,7 +103,14 @@ type runtimeServer struct {
+ 	sessions map[string]*agentSession
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	configureRuntimeParallelism()
+ 	runtimeServer := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+diff --git a/agents/drivers/argo-go/ohos_ncp.go b/agents/drivers/argo-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/argo-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/argo-go/ohos_ncp_shim.c b/agents/drivers/argo-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/argo-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/cassandra-go/main.go b/agents/drivers/cassandra-go/main.go
+index 4d596f3360..8818f40055 100644
+--- a/agents/drivers/cassandra-go/main.go
++++ b/agents/drivers/cassandra-go/main.go
+@@ -111,7 +111,14 @@ type runtimeServer struct {
+ 	runtimes   map[string]*connectionRuntime
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	runtime := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+ 	var encoderMu sync.Mutex
+diff --git a/agents/drivers/cassandra-go/ohos_ncp.go b/agents/drivers/cassandra-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/cassandra-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/cassandra-go/ohos_ncp_shim.c b/agents/drivers/cassandra-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/cassandra-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/etcd-go/main.go b/agents/drivers/etcd-go/main.go
+index cf5dc8fffb..7d210d52e8 100644
+--- a/agents/drivers/etcd-go/main.go
++++ b/agents/drivers/etcd-go/main.go
+@@ -124,7 +124,14 @@ type runtimeServer struct {
+ 	sessions map[string]*agentSession
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	configureRuntimeParallelism()
+ 	server := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+diff --git a/agents/drivers/etcd-go/ohos_ncp.go b/agents/drivers/etcd-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/etcd-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/etcd-go/ohos_ncp_shim.c b/agents/drivers/etcd-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/etcd-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/etcd2-go/main.go b/agents/drivers/etcd2-go/main.go
+index dd31702c1e..0103df2106 100644
+--- a/agents/drivers/etcd2-go/main.go
++++ b/agents/drivers/etcd2-go/main.go
+@@ -94,7 +94,14 @@ type runtimeServer struct {
+ 	sessions map[string]*agentSession
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	configureRuntimeParallelism()
+ 	server := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+diff --git a/agents/drivers/etcd2-go/ohos_ncp.go b/agents/drivers/etcd2-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/etcd2-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/etcd2-go/ohos_ncp_shim.c b/agents/drivers/etcd2-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/etcd2-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/hive-go/main.go b/agents/drivers/hive-go/main.go
+index da3216b807..27cb5cb287 100644
+--- a/agents/drivers/hive-go/main.go
++++ b/agents/drivers/hive-go/main.go
+@@ -103,7 +103,14 @@ type runtimeServer struct {
+ 	sessions map[string]*agentSession
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	configureRuntimeParallelism()
+ 	runtimeServer := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+diff --git a/agents/drivers/hive-go/ohos_ncp.go b/agents/drivers/hive-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/hive-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/hive-go/ohos_ncp_shim.c b/agents/drivers/hive-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/hive-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/iotdb/main.go b/agents/drivers/iotdb/main.go
+index 0e6ad483e6..a4c17312e1 100644
+--- a/agents/drivers/iotdb/main.go
++++ b/agents/drivers/iotdb/main.go
+@@ -107,7 +107,14 @@ type runtimeServer struct {
+ 	sessions map[string]*agentSession
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	configureRuntimeParallelism()
+ 	runtimeServer := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+diff --git a/agents/drivers/iotdb/ohos_ncp.go b/agents/drivers/iotdb/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/iotdb/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/iotdb/ohos_ncp_shim.c b/agents/drivers/iotdb/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/iotdb/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/kingbase-go/main.go b/agents/drivers/kingbase-go/main.go
+index dfbe9d4437..3b4b6b5c37 100644
+--- a/agents/drivers/kingbase-go/main.go
++++ b/agents/drivers/kingbase-go/main.go
+@@ -174,7 +174,14 @@ type runtimeServer struct {
+ 	sessions map[string]*agentSession
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	runtime := &runtimeServer{sessions: map[string]*agentSession{}}
+ 	encoder := json.NewEncoder(os.Stdout)
+ 	var encoderMu sync.Mutex
+diff --git a/agents/drivers/kingbase-go/ohos_ncp.go b/agents/drivers/kingbase-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/kingbase-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/kingbase-go/ohos_ncp_shim.c b/agents/drivers/kingbase-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/kingbase-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/nebula-go/main.go b/agents/drivers/nebula-go/main.go
+index c47d3151ac..3d9c66ac4f 100644
+--- a/agents/drivers/nebula-go/main.go
++++ b/agents/drivers/nebula-go/main.go
+@@ -63,7 +63,14 @@ type runtimeServer struct {
+ 	sessions map[string]*agentSession
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	runtime := &runtimeServer{sessions: make(map[string]*agentSession)}
+ 	encoder := json.NewEncoder(os.Stdout)
+ 	var output sync.Mutex
+diff --git a/agents/drivers/nebula-go/ohos_ncp.go b/agents/drivers/nebula-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/nebula-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/nebula-go/ohos_ncp_shim.c b/agents/drivers/nebula-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/nebula-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/neo4j-go/main.go b/agents/drivers/neo4j-go/main.go
+index 61c0955de7..235a131bd8 100644
+--- a/agents/drivers/neo4j-go/main.go
++++ b/agents/drivers/neo4j-go/main.go
+@@ -131,7 +131,14 @@ type runtimeServer struct {
+ 	runtimes   map[string]*connectionRuntime
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	configureRuntimeParallelism()
+ 	runtime := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+diff --git a/agents/drivers/neo4j-go/ohos_ncp.go b/agents/drivers/neo4j-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/neo4j-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/neo4j-go/ohos_ncp_shim.c b/agents/drivers/neo4j-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/neo4j-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/oracle-go/ohos_ncp.go b/agents/drivers/oracle-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..634ee76b4a
+--- /dev/null
++++ b/agents/drivers/oracle-go/ohos_ncp.go
+@@ -0,0 +1,37 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 为什么需要它：鸿蒙 6 的 BinSec 不允许应用沙箱 execve 一个"下载来的、不含应用
++// 身份的 ELF"（驱动管理器下载的 agent 一律 `Permission denied (os error 13)`）。
++// 平台正路是让 appspawn 起一个同应用身份的 native child process，由它 dlopen
++// HAP `libs/` 里的 .so 并调用导出的 `Main(NativeChildProcess_Args)` —— 不经过
++// execve，因此既不需要执行位，也不需要华为签名材料。
++//
++// 入口 `Main` 由同目录的 ohos_ncp_shim.c 提供：它把父进程经 fdList 传进来的 fd
++// dup2 到 0/1，再调这里的 dbxAgentRun。
++//
++// 与 0.6.15 的差别：上游 0.6.61 自己把 stdio 循环抽成了
++// `runOracleAgent(input io.Reader, output, diagnostics io.Writer, runtime *runtimeServer)`，
++// 参数化得正好 —— 所以这里不用动 main.go（旧版要把它拆成 main + runStdioAgent）。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++import "os"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runOracleAgent(os.Stdin, os.Stdout, os.Stderr, newRuntimeServer())
++}
+diff --git a/agents/drivers/oracle-go/ohos_ncp_shim.c b/agents/drivers/oracle-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/oracle-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/rabbitmq/main.go b/agents/drivers/rabbitmq/main.go
+index 4911a8e0a5..ef7fcf999b 100644
+--- a/agents/drivers/rabbitmq/main.go
++++ b/agents/drivers/rabbitmq/main.go
+@@ -83,7 +83,14 @@ type server struct {
+ 	vhostClients     map[string]*vhostClient
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	service := newServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+ 	encoder.SetEscapeHTML(false)
+diff --git a/agents/drivers/rabbitmq/ohos_ncp.go b/agents/drivers/rabbitmq/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/rabbitmq/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/rabbitmq/ohos_ncp_shim.c b/agents/drivers/rabbitmq/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/rabbitmq/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/rocketmq/main.go b/agents/drivers/rocketmq/main.go
+index 6ca9f59aa1..23683be586 100644
+--- a/agents/drivers/rocketmq/main.go
++++ b/agents/drivers/rocketmq/main.go
+@@ -30,7 +30,14 @@ type rpcResponse struct {
+ 	Error   *rpcError       `json:"error,omitempty"`
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	// stdout carries JSON-RPC exclusively, regardless of the parent environment.
+ 	_ = os.Setenv(rmq.ENABLE_CONSOLE_APPENDER, "false")
+ 	rmq.ResetLogger()
+diff --git a/agents/drivers/rocketmq/ohos_ncp.go b/agents/drivers/rocketmq/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/rocketmq/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/rocketmq/ohos_ncp_shim.c b/agents/drivers/rocketmq/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/rocketmq/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/tdengine/Cargo.toml b/agents/drivers/tdengine/Cargo.toml
+index fe973805ff..58fffe070d 100644
+--- a/agents/drivers/tdengine/Cargo.toml
++++ b/agents/drivers/tdengine/Cargo.toml
+@@ -7,6 +7,12 @@ edition = "2021"
+ license = "Apache-2.0"
+ publish = false
+ 
++# OHOS-PATCH(0004) cdylib：鸿蒙 native child process 的形态
++# （appspawn dlopen 本 .so 并调用导出的 Main）。rlib 保留，测试仍按库方式使用。
++[lib]
++name = "dbx_tdengine_driver"
++crate-type = ["cdylib", "rlib"]
++
+ [dependencies]
+ anyhow = "1"
+ base64 = "0.22"
+diff --git a/agents/drivers/tdengine/src/lib.rs b/agents/drivers/tdengine/src/lib.rs
+index c4ff87ec89..780b545bea 100644
+--- a/agents/drivers/tdengine/src/lib.rs
++++ b/agents/drivers/tdengine/src/lib.rs
+@@ -5,3 +5,28 @@ mod runtime;
+ mod value;
+ 
+ pub use runtime::run;
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 的入口。
++//
++// 与 Go agent 的 `ohos_ncp_shim.c` 等价：先把 fdList 里的 fd 接到 0/1，再跑**完全相同的**
++// stdio worker —— 协议零改动（OS 管道换成 socketpair）。Rust 侧比 Go 省事：cdylib 没有
++// 自带运行时，不需要动 TLS 模型，也没有 `_rt0_*_lib` 拿不到 argc/argv 的问题。
++#[cfg(target_env = "ohos")]
++mod ohos_ncp;
++
++/// 入口签名由系统固定：`void Main(NativeChildProcess_Args args)`。
++#[cfg(target_env = "ohos")]
++#[no_mangle]
++pub extern "C" fn Main(args: ohos_ncp::NativeChildProcessArgs) {
++    ohos_ncp::wire_stdio(args);
++    let runtime = match tokio::runtime::Runtime::new() {
++        Ok(runtime) => runtime,
++        Err(error) => {
++            eprintln!("TDengine driver: failed to start tokio runtime: {error}");
++            return;
++        }
++    };
++    if let Err(error) = runtime.block_on(run()) {
++        eprintln!("TDengine driver failed: {error:#}");
++    }
++}
+diff --git a/agents/drivers/tdengine/src/ohos_ncp.rs b/agents/drivers/tdengine/src/ohos_ncp.rs
+new file mode 100644
+index 0000000000..c4275a6f15
+--- /dev/null
++++ b/agents/drivers/tdengine/src/ohos_ncp.rs
+@@ -0,0 +1,119 @@
++//! OHOS native child process 入口（Rust agent 通用）。
++//!
++//! 与 Go agent 的 `ohos_ncp_shim.c` 等价，但用 Rust 写：把 appspawn 经 `fdList`
++//! 传进来的 fd `dup2` 到 0/1，然后调用本 crate 原有的 stdio worker。
++//!
++//! 为什么 Rust 比 Go 省事：Rust cdylib 没有自带运行时，不需要动 TLS 模型、
++//! 也不存在 `_rt0_*_lib` 拿不到 argc/argv 的问题 —— 只要有一个 `#[no_mangle]`
++//! 导出的 `Main` + fd 接线就够了。
++//!
++//! 入口签名由系统固定：`void Main(NativeChildProcess_Args args)`。
++#![cfg(target_env = "ohos")]
++
++use std::os::raw::{c_char, c_int};
++
++/// 与 `AbilityKit/native_child_process.h` 逐字段对齐。
++#[repr(C)]
++pub struct NativeChildProcessFd {
++    pub fd_name: *mut c_char,
++    pub fd: i32,
++    pub next: *mut NativeChildProcessFd,
++}
++
++#[repr(C)]
++pub struct NativeChildProcessFdList {
++    pub head: *mut NativeChildProcessFd,
++}
++
++#[repr(C)]
++pub struct NativeChildProcessArgs {
++    pub entry_params: *mut c_char,
++    pub fd_list: NativeChildProcessFdList,
++}
++
++extern "C" {
++    fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
++    // fcntl 是变参函数，这里只需要 F_DUPFD 那一档
++    fn fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int;
++    fn close(fd: c_int) -> c_int;
++}
++
++const F_DUPFD: c_int = 0; // arm64 linux/musl 上 F_DUPFD == 0
++
++/// 与 C 侧 shim 的 `name_is()` 一致：认 `in`/`stdin` 与 `out`/`stdout`。
++unsafe fn name_is(name: *const c_char, a: &[u8], b: &[u8]) -> bool {
++    if name.is_null() {
++        return false;
++    }
++    let mut len = 0usize;
++    while *name.add(len) != 0 {
++        len += 1;
++        if len > 64 {
++            return false;
++        }
++    }
++    let bytes = std::slice::from_raw_parts(name as *const u8, len);
++    bytes == a || bytes == b
++}
++
++/// 挪到 >= 3 的 fd 上，避免后面的 dup2 互相覆盖（与 C 侧 `move_above_std()` 同义）。
++fn move_above_std(fd: c_int) -> c_int {
++    if fd > 2 {
++        return fd;
++    }
++    unsafe { fcntl(fd, F_DUPFD, 3) }
++}
++
++/// 把 `fdList` 里的 fd 接到 0/1 上。两种约定都支持：
++///   * 命名：`in`/`stdin` → stdin，`out`/`stdout` → stdout；
++///   * 未命名：按 fdList 顺序取前两个；只有一个就同时当 stdin 与 stdout。
++pub fn wire_stdio(args: NativeChildProcessArgs) {
++    unsafe {
++        let mut in_fd: c_int = -1;
++        let mut out_fd: c_int = -1;
++        let mut idx = 0;
++        let mut node = args.fd_list.head;
++        while !node.is_null() {
++            let fd = (*node).fd;
++            let name = (*node).fd_name;
++            if name_is(name, b"in", b"stdin") {
++                in_fd = fd;
++            } else if name_is(name, b"out", b"stdout") {
++                out_fd = fd;
++            } else if idx == 0 && in_fd < 0 {
++                in_fd = fd;
++            } else if idx == 1 && out_fd < 0 {
++                out_fd = fd;
++            }
++            node = (*node).next;
++            idx += 1;
++        }
++        if in_fd < 0 {
++            in_fd = out_fd;
++        }
++        if out_fd < 0 {
++            out_fd = in_fd;
++        }
++
++        let saved_in = if in_fd >= 0 { move_above_std(in_fd) } else { -1 };
++        let saved_out = if out_fd >= 0 { move_above_std(out_fd) } else { -1 };
++        if saved_in >= 0 {
++            dup2(saved_in, 0);
++        }
++        if saved_out >= 0 {
++            dup2(saved_out, 1);
++        }
++        if saved_in > 2 {
++            close(saved_in);
++        }
++        if saved_out > 2 && saved_out != saved_in {
++            close(saved_out);
++        }
++        if in_fd > 2 && in_fd != saved_in && in_fd != saved_out {
++            close(in_fd);
++        }
++        if out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd {
++            close(out_fd);
++        }
++    }
++}
+diff --git a/agents/drivers/vastbase-go/main.go b/agents/drivers/vastbase-go/main.go
+index 637e483051..a197046a28 100644
+--- a/agents/drivers/vastbase-go/main.go
++++ b/agents/drivers/vastbase-go/main.go
+@@ -178,7 +178,14 @@ type runtimeServer struct {
+ 	connectionRuntimes  map[string]*connectionRuntime
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	runtime := &runtimeServer{sessions: map[string]*agentSession{}}
+ 	encoder := json.NewEncoder(os.Stdout)
+ 	var encoderMu sync.Mutex
+diff --git a/agents/drivers/vastbase-go/ohos_ncp.go b/agents/drivers/vastbase-go/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/vastbase-go/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/vastbase-go/ohos_ncp_shim.c b/agents/drivers/vastbase-go/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/vastbase-go/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/xugu/main.go b/agents/drivers/xugu/main.go
+index a5cacfc7b3..935798bb16 100644
+--- a/agents/drivers/xugu/main.go
++++ b/agents/drivers/xugu/main.go
+@@ -705,7 +705,14 @@ type runtimeServer struct {
+ 	controls  map[string]*sharedControl
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	runtime := newRuntimeServer()
+ 	encoder := json.NewEncoder(os.Stdout)
+ 	var encoderMu sync.Mutex
+diff --git a/agents/drivers/xugu/ohos_ncp.go b/agents/drivers/xugu/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/xugu/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/xugu/ohos_ncp_shim.c b/agents/drivers/xugu/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/xugu/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}
+diff --git a/agents/drivers/zookeeper/main.go b/agents/drivers/zookeeper/main.go
+index add2f95c42..cd3f9678f8 100644
+--- a/agents/drivers/zookeeper/main.go
++++ b/agents/drivers/zookeeper/main.go
+@@ -45,7 +45,14 @@ type server struct {
+ 	statLookupConcurrency int
+ }
+ 
+-func main() {
++func main() { runStdioAgent() }
++
++// runStdioAgent 跑 stdin/stdout 上的 JSON-RPC 循环。
++//
++// OHOS-PATCH(0004) 的 native child process 版（-tags ohos_ncp）会先把 appspawn
++// 传进来的 fd dup2 到 0/1，再由 ohos_ncp.go 调这里 —— 于是管道换成 socketpair，
++// 协议与代码一字不改。非 ohos 构建下 main 直接把调用转给这里，行为不变。
++func runStdioAgent() {
+ 	service := newServer()
+ 	defer service.closeClient()
+ 
+diff --git a/agents/drivers/zookeeper/ohos_ncp.go b/agents/drivers/zookeeper/ohos_ncp.go
+new file mode 100644
+index 0000000000..94fe2f01ae
+--- /dev/null
++++ b/agents/drivers/zookeeper/ohos_ncp.go
+@@ -0,0 +1,26 @@
++//go:build ohos_ncp
++
++// OHOS native child process 版的入口（只在 -tags ohos_ncp 时参与编译）。
++//
++// 鸿蒙沙箱不允许 execve 外来 ELF，agent 只能编成 c-shared .so 随 HAP 分发，
++// 由 appspawn 起同身份子进程 dlopen 后调用导出的 Main()。入口 Main 在
++// ohos_ncp_shim.c 里：它把父进程经 fdList 传进来的 fd dup2 到 0/1，再调这里。
++//
++// 构建方式见 tools/build_agent_cshared.sh。
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（appspawn dlopen 后调 Main）
++package main
++
++/*
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <unistd.h>
++
++// 由本文件导出，供 shim 调用。
++void dbxAgentRun(void);
++*/
++import "C"
++
++//export dbxAgentRun
++func dbxAgentRun() {
++	runStdioAgent()
++}
+diff --git a/agents/drivers/zookeeper/ohos_ncp_shim.c b/agents/drivers/zookeeper/ohos_ncp_shim.c
+new file mode 100644
+index 0000000000..0ad9cafdae
+--- /dev/null
++++ b/agents/drivers/zookeeper/ohos_ncp_shim.c
+@@ -0,0 +1,125 @@
++//go:build ohos_ncp
++
++// OHOS-PATCH(0004) 鸿蒙 native child process 入口（见 ohos_ncp.go）
++
++/*
++ * OHOS native child process 的入口函数。
++ *
++ * 入口签名由系统固定为 `void Main(NativeChildProcess_Args args)`；子进程由 appspawn
++ * 通过 dlopen 加载本 .so（不经过 execve，所以不需要文件的执行位，也不需要代码签名
++ * 属于本应用）。
++ *
++ * 这里只做一件事：把父进程通过 fdList 传进来的 fd 复制到 0/1，让 Go 侧原有的
++ * stdin/stdout JSON-RPC 循环直接跑在传入的通道上。
++ *
++ * 两种约定都支持：
++ *   - 单 fd（socketpair / 双向管道）：该 fd 同时当 stdin 与 stdout；
++ *   - 双 fd：名字为 in/stdin 的当 stdin，out/stdout 的当 stdout，
++ *     未命名时按 fdList 顺序取前两个。
++ */
++#include <stdbool.h>
++#include <AbilityKit/native_child_process.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* 由 ohos_ncp.go 用 //export 导出 */
++extern void dbxAgentRun(void);
++
++/*
++ * 运行时 g 的按线程存储。
++ *
++ * Linux/arm64 的 Go 运行时把 g 放在 TLS 里（runtime.load_g/save_g 走 initial-exec
++ * 模型）。musl 只给 dlopen 进来的模块分配动态 TLS，解析不了 IE 重定位，dlopen 会
++ * 直接失败：
++ *   Error relocating libX.so: initial-exec TLS resolves to dynamic definition
++ * 因此 Go 运行时的 load_g/save_g 被补丁改成调下面这两个函数（见
++ * tools/go_ohos_overlay.py），这里用 C 的 __thread 走动态 TLS。
++ *
++ * 注意 OHOS 的 clang 默认就是 emulated TLS（-femulated-tls），即走 compiler-rt 的
++ * __emutls_get_address + pthread key —— 这是平台自己的选择：OHOS 的 musl 既不支持
++ * TLSDESC，也不接受 dlopen 模块的 IE TLS。
++ */
++static __thread void *dbx_go_g;
++
++void *dbxLoadG(void)
++{
++    return dbx_go_g;
++}
++
++void dbxSaveG(void *g)
++{
++    dbx_go_g = g;
++}
++
++static int name_is(const char *name, const char *a, const char *b)
++{
++    if (name == NULL) {
++        return 0;
++    }
++    return strcmp(name, a) == 0 || strcmp(name, b) == 0;
++}
++
++/* 挪到 >= 3 的 fd 上，避免后面 dup2 互相覆盖 */
++static int move_above_std(int fd)
++{
++    if (fd > 2) {
++        return fd;
++    }
++    return fcntl(fd, F_DUPFD, 3);
++}
++
++__attribute__((visibility("default")))
++void Main(NativeChildProcess_Args args)
++{
++    int in_fd = -1;
++    int out_fd = -1;
++    int idx = 0;
++
++    for (NativeChildProcess_Fd *f = args.fdList.head; f != NULL; f = f->next, idx++) {
++        if (name_is(f->fdName, "in", "stdin")) {
++            in_fd = f->fd;
++        } else if (name_is(f->fdName, "out", "stdout")) {
++            out_fd = f->fd;
++        } else if (idx == 0 && in_fd < 0) {
++            in_fd = f->fd;
++        } else if (idx == 1 && out_fd < 0) {
++            out_fd = f->fd;
++        }
++    }
++    if (in_fd < 0) {
++        in_fd = out_fd;
++    }
++    if (out_fd < 0) {
++        out_fd = in_fd;
++    }
++
++    int saved_in = -1;
++    int saved_out = -1;
++    if (in_fd >= 0) {
++        saved_in = move_above_std(in_fd);
++    }
++    if (out_fd >= 0) {
++        saved_out = move_above_std(out_fd);
++    }
++    if (saved_in >= 0) {
++        (void)dup2(saved_in, 0);
++    }
++    if (saved_out >= 0) {
++        (void)dup2(saved_out, 1);
++    }
++    if (saved_in > 2) {
++        (void)close(saved_in);
++    }
++    if (saved_out > 2 && saved_out != saved_in) {
++        (void)close(saved_out);
++    }
++    if (in_fd > 2 && in_fd != saved_in && in_fd != saved_out) {
++        (void)close(in_fd);
++    }
++    if (out_fd > 2 && out_fd != saved_out && out_fd != saved_in && out_fd != in_fd) {
++        (void)close(out_fd);
++    }
++
++    dbxAgentRun();
++}

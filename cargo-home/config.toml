@@ -1,0 +1,42 @@
+# dbx-ohos · cargo 配置（鸿蒙原生宿主 + aarch64-unknown-linux-ohos 交叉编译）
+#
+# 用法：先 source ../env-ohos.sh（它会把 CARGO_HOME 指到这里），再 cargo build。
+#
+# 关键点（全是实测踩出来的，改之前先读）：
+#   * rustc 必须用【官方 ohos 宿主版】。musl 宿主版 rustc 在这台机器上 SIGSEGV。
+#   * cargo 用【musl 版】（官方没有 ohos 宿主版 cargo；ohos 版 cargo 动态依赖
+#     系统里不存在的 libssl.so/libcrypto.so，起不来）。
+#   * linker 不是 SDK 的 clang 本体，而是 ohos-link-wrapper：鸿蒙要求 ELF 必须
+#     带代码签名才能 exec/dlopen，而 cargo 会现场编译并执行 build script、
+#     dlopen proc macro —— 不签名一律 "Operation not permitted (os error 1)"。
+#     wrapper 在每次链接后自动「剥 .codesign 占位段 → 自签名 → 覆盖回产物」。
+#   * registry/git 目录是软链到 hmcut 工具链的缓存，纯粹为了省下载时间。
+
+[build]
+rustc = "/storage/Users/currentUser/project/hmcut/toolchain/rust/ohos/rustc-1.98.0-aarch64-unknown-linux-ohos/rustc/bin/rustc"
+target = "aarch64-unknown-linux-ohos"
+
+[target.aarch64-unknown-linux-ohos]
+linker = "/storage/Users/currentUser/project/hmcut/toolchain/rust/ohos-link-wrapper"
+ar = "/storage/Users/currentUser/deveco_tools/sdk/default/openharmony/native/llvm/bin/llvm-ar"
+rustflags = [
+  "-C", "link-arg=--target=aarch64-linux-ohos",
+  "-C", "link-arg=--sysroot=/storage/Users/currentUser/deveco_tools/sdk/default/openharmony/native/sysroot",
+  "-C", "link-arg=-D__MUSL__",
+  # ---- 抹掉构建期绝对路径（2026-09-19，上架前隐私审计发现）----
+  # rustc 会把【源文件绝对路径】编进二进制：panic 文案、debug info，以及依赖的
+  # cargo registry 路径。未处理时实测 .so 里有 ~3400 处
+  # `/storage/Users/currentUser/project/dbx-ohos/...`，其中 82 处还指向
+  # `.../project/hmcut/toolchain/rust/cargo-home/...`（构建复用了 hmcut 的 Rust 工具链）。
+  # 这不算"个人信息"，但会暴露本机用户名与工程目录名 —— 对外分发/上架前必须抹掉。
+  # 一条前缀规则覆盖其下所有路径（dbx-ohos / hmcut / deveco_tools / .workbuddy 都在其中）。
+  # ⚠️ 只影响**编进二进制的字符串**，不影响运行时真实文件访问。
+  # ⚠️ 改 rustflags 会让 cargo 作废全部指纹 → 全量重编（本次就是要全量）。
+  "--remap-path-prefix=/storage/Users/currentUser=/build",
+]
+
+[net]
+retry = 5
+# dbx 的 workspace 里有两个 git patch 依赖（tokio-postgres-gaussdb / mysql_async fork）。
+# 走系统 git 而不是 cargo 内置的 libgit2，出问题时报错更好读。
+git-fetch-with-cli = true

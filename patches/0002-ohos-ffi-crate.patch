@@ -1,0 +1,911 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 79fa510295..5f091ecb2f 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,6 @@
+ [workspace]
+ resolver = "2"
+-members = ["src-tauri", "crates/dbx-core", "crates/dbx-driver-agent", "crates/dbx-driver-support", "crates/dbx-driver-elasticsearch", "crates/dbx-driver-mongodb", "crates/dbx-driver-mysql", "crates/dbx-driver-postgres", "crates/dbx-driver-redis", "crates/dbx-driver-sqlserver", "crates/dbx-drivers", "crates/dbx-sql", "crates/dbx-sql-core", "crates/dbx-sql-data", "crates/dbx-sql-dialect", "crates/dbx-sql-schema", "crates/dbx-plugin-runtime", "crates/dbx-formats", "crates/dbx-types", "crates/dbx-platform", "crates/dbx-ai-provider", "crates/dbx-web", "crates/dbx-mcp", "crates/dbx-cli", "crates/dbx-sqlite-worker", "crates/dbx-tauri-consul", "crates/dbx-tauri-schema"]
++members = ["src-tauri", "crates/dbx-core", "crates/dbx-driver-agent", "crates/dbx-driver-support", "crates/dbx-driver-elasticsearch", "crates/dbx-driver-mongodb", "crates/dbx-driver-mysql", "crates/dbx-driver-postgres", "crates/dbx-driver-redis", "crates/dbx-driver-sqlserver", "crates/dbx-drivers", "crates/dbx-sql", "crates/dbx-sql-core", "crates/dbx-sql-data", "crates/dbx-sql-dialect", "crates/dbx-sql-schema", "crates/dbx-plugin-runtime", "crates/dbx-formats", "crates/dbx-types", "crates/dbx-platform", "crates/dbx-ai-provider", "crates/dbx-web", "crates/dbx-mcp", "crates/dbx-cli", "crates/dbx-sqlite-worker", "crates/dbx-tauri-consul", "crates/dbx-tauri-schema", "crates/dbx-ohos-ffi"] # OHOS-PATCH(0002) 鸿蒙进程内 FFI 桥
+ exclude = ["vendor/tauri-plugin-updater", "vendor/ctor", "vendor/dirs-sys", "vendor/pageant", "vendor/rumqttc", "vendor/tiberius", "vendor/webview2-com-sys", "vendor/wry"]
+ 
+ [patch.crates-io]
+diff --git a/crates/dbx-ohos-ffi/Cargo.toml b/crates/dbx-ohos-ffi/Cargo.toml
+new file mode 100644
+index 0000000000..83b3076cc5
+--- /dev/null
++++ b/crates/dbx-ohos-ffi/Cargo.toml
+@@ -0,0 +1,78 @@
++[package]
++name = "dbx-ohos-ffi"
++version = "1.3.0"
++edition = "2021"
++license = "Apache-2.0"
++publish = false
++description = "OpenHarmony 进程内后端桥：把 dbx-web 的 axum 服务暴露成 C ABI"
++
++[lib]
++name = "dbx_ohos_ffi"
++# 交付形态是 cdylib：产物 libdbx_ohos_ffi.so 随包放进 HAP 的
++# entry/libs/arm64-v8a/，由 NAPI 桥（libdbxshell.so）在构建期链接（DT_NEEDED）。
++#
++# 为什么不是 staticlib：两者都能被应用进程加载，但 cdylib 让 Rust 侧构建与
++# CMake 侧解耦 —— 改 Rust 代码不必重跑 hvigor 的 native 构建，只需换掉
++# entry/libs 下那个 .so。
++#
++# 为什么不能"把 .so 丢进应用数据目录再 dlopen"：HAP 进程的 linker namespace
++# 隔离，dlopen 数据目录里的 .so 会失败（filesDir 下 ENOENT、cacheDir 下 EACCES）。
++crate-type = ["cdylib", "rlib"]
++
++[dependencies]
++# 🔴 feature 集：**sqlite-bundled + duckdb-sidecar + mq-admin**（2026-11-03 定稿）。
++#
++#    0.6.61 移植时这里只剩 `sqlite-bundled`，于是三个"默认 feature"被静默裁掉，
++#    真机表现是：
++#      duckdb  → DuckDB support is not compiled in this build.
++#      dynamodb→ DynamoDB support is not included in this DBX build
++#      mqtt/mq → Message queue admin support is not compiled in this build
++#    （`docs/DRIVER-MATRIX.md` §3 那张"三个已打开、实测可用"的表是 2026-09-17
++#      的旧结论，对当前产物不成立 —— 已在该文标注。）
++#
++#    · `duckdb-sidecar`（2026-11-03 补回）：整条依赖链上都是**空 feature**（纯 cfg 门，
++#      `dbx-drivers/duckdb-sidecar = []`、`dbx-sql/duckdb-sidecar = []`、
++#      `dbx-sql-schema/duckdb-sidecar = []`），DuckDB 引擎本身在
++#      `agents/drivers/duckdb`（随包 NCP cdylib），所以开它零依赖零体积。
++#
++#    · `mq-admin`（2026-11-03 补回，编译探针 + 真机双验）：依赖只有 `rumqttc 0.24`
++#      （纯 Rust）+ `uuid`。`.so` 70.5 → 72.1 MB，**+1.67 MB（+2.37%）**。
++#      真机判据：指向空端口的 MQTT 连接返回
++#        `MQTT 连接失败（未收到 CONNACK）: I/O: Connection refused (os error 111)`
++#      —— 不是 "not compiled in this build"，说明 rumqttc 真的把 TCP 拨出去了。
++#      附带收益：关掉它会让 `dbx-core` 出 4 条 `variable does not need to be mutable`
++#      （`let mut` 只在 `#[cfg(feature = "mq-admin")]` 分支里被用到），打开后归零。
++#      见 `docs/OHOS-CHANGES.md` §15.14。
++#
++#    · `dynamodb` **仍关闭（但是"可以开、只是不开"）**。2026-11-03 编译探针结论：
++#      aarch64-unknown-linux-ohos 上 `cargo check` **通过**（`dbx-ohos-ffi` 整棵依赖，
++#      含 `aws-sdk-dynamodb 1.104.0`），原来的担心是个误会 —— `aws-lc-sys 0.43.0`
++#      早就经 `russh → rustls` 进了依赖图，当前产物一直在编它，cmake 这条路早就是通的。
++#      运行时也没有隐藏坑：`dynamodb_driver.rs` 用显式 `Credentials::new(username,
++#      password, …)` + 显式 `Region` + 显式 `endpoint_url`，**不走 aws-config 默认
++#      凭证链**（不读 `~/.aws`、不查 IMDS），TLS 根证书走 `webpki-roots`（编进二进制）。
++#      不开的理由纯粹是产品取舍：DynamoDB 是 AWS 专有服务，鸿蒙侧用户场景≈0，
++#      不值那几 MB。要开只需在下面加一行 `"dynamodb",` 并重编（全量约 39 分钟）。
++#
++#    `system-fonts` / `sqlite-sqlcipher` 同理，维持关闭。
++dbx-web = { path = "../dbx-web", default-features = false }
++# 必须有 SQLite 实现，否则链接期报 `unable to find library -lsqlite3`
++# —— ohos 的 sysroot 里没有这个库，只能让 rusqlite 自己编（bundled）。
++# dbx-web 没有转发 `sqlite-bundled`（它只转发 sqlite-sqlcipher），所以这条
++# 直接开在 dbx-core 上；cargo 的 feature 是并集，效果等同全链路打开。
++# 选 bundled 而不是 sqlcipher：1.2.x 线上的形态就是不加密的 bundled SQLite，
++# 而 sqlcipher 会拖进 vendored OpenSSL 那条编译链（鸿蒙上风险大、收益低）。
++dbx-core = { path = "../dbx-core", default-features = false, features = [
++  "sqlite-bundled",
++  # 0.6.61 遗漏，2026-11-03 补回：不加这条 `duckdb_worker_process.rs` 整文件被
++  # `#![cfg(feature = "duckdb-sidecar")]` 裁空，补丁 0006 的 NCP 短路也一起消失。
++  "duckdb-sidecar",
++  # 2026-11-03 补回：MQTT / 消息队列管理。+1.67MB，真机验到 CONNACK 阶段。
++  "mq-admin",
++  # "dynamodb",  # 可开（编译已验通过），产品取舍不开，理由见上面注释
++] }
++tokio = { version = "1", features = ["rt-multi-thread"] }
++# 给 state.json 修补用（OHOS-PATCH(0013b)：把 java_runtime.mode 改成 system）
++serde_json = "1"
++tracing = "0.1"
++tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+diff --git a/crates/dbx-ohos-ffi/src/lib.rs b/crates/dbx-ohos-ffi/src/lib.rs
+new file mode 100644
+index 0000000000..4189f56a77
+--- /dev/null
++++ b/crates/dbx-ohos-ffi/src/lib.rs
+@@ -0,0 +1,809 @@
++//! 鸿蒙（OpenHarmony）进程内后端桥 —— OHOS-PATCH(0002)
++//!
++//! 把 `dbx-web` 的 axum 服务以 C ABI 暴露出来，交给 HAP 进程内的 NAPI 桥
++//! （`libdbxshell.so`）调用启动 / 探活 / 关停。
++//!
++//! # 为什么是"进程内"
++//!
++//! 鸿蒙应用进程无法 `exec` 任何自带 ELF，因此不能像 Docker 形态那样起一个
++//! `dbx-web` 子进程。后端只能作为 `.so` 在应用进程里跑起来。
++//!
++//! # 与 0.6.15 版的区别（重要）
++//!
++//! 上一版靠 `dbx_web::set_host_config(HostConfig{..})` 注入配置，还需要
++//! `dbx_web::status()` / `request_shutdown()`。0.6.61 把这些全改成**环境变量**了
++//! （`DBX_DATA_DIR` / `DBX_STATIC_DIR` / `DBX_BIND_ADDR` / `DBX_PORT`），
++//! 对外只剩一个 `dbx_web::serve()`。于是本 crate 变成纯外挂：
++//!
++//! * 配置 → `set_var`，在上游读之前设好；
++//! * 就绪 → 自己轮询 TCP connect（上游不暴露 ready 回调，也不想为这个加接缝）；
++//! * 关停 → 见 [`dbx_ohos_server_stop`] 的说明。
++//!
++//! 好处是上游怎么改内部结构都不影响这里 —— 只要 `serve()` 还在、还读那几个环境变量。
++//!
++//! # 线程模型
++//!
++//! ArkTS 侧调用的 NAPI 方法跑在应用主线程上，绝不能用它 `block_on` 整个服务。
++//! 所以这里 `spawn` 一条独立线程、在里头自建 tokio 运行时，启动调用立刻返回；
++//! 宿主用 [`dbx_ohos_server_wait_ready`] 等就绪。
++//!
++//! # 日志
++//!
++//! `tracing` 默认写 stdout，而 HAP 进程的 stdout 没有人接 —— 排障时现场会全丢。
++//! 这里先把订阅器装成写 `{data_dir}/server.log`，并提供 panic hook 落盘。
++//! 上游 `serve()` 里已改成 `try_init`，不会把宿主的订阅器顶掉（见补丁 0001）。
++
++use std::ffi::{c_char, CStr};
++use std::io::Write;
++use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
++use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++/// C ABI 版本。宿主启动时先核对，避免 `.so` 与 NAPI 桥版本错配后行为诡异。
++///
++/// 🔴 必须与 `hap/entry/src/main/cpp/dbx_ohos_ffi.h` 的 `DBX_OHOS_ABI_VERSION`
++/// 逐字一致，且是**相等**判断 —— 改这里没同步改头文件，应用会拒绝启动。
++/// 7 个导出函数的签名同理，改签名等于改 ABI。
++const ABI_VERSION: i32 = 1;
++
++/// 未显式指定时只绑回环：数据库客户端不该出现在局域网上。
++const DEFAULT_BIND: &str = "127.0.0.1";
++
++/// 轮询间隔。50ms 对启动等待足够细，又不至于把 CPU 拉起来。
++const POLL_INTERVAL: Duration = Duration::from_millis(50);
++
++// 启动返回值
++const START_OK: i32 = 0;
++const START_ALREADY: i32 = -1;
++const START_FAILED: i32 = -2;
++
++// 等待返回值
++const WAIT_READY: i32 = 0;
++const WAIT_TIMEOUT: i32 = 1;
++const WAIT_FAILED: i32 = 2;
++const WAIT_STOPPED: i32 = 3;
++
++// 状态码（与 NAPI 桥的 dbx_status_t 保持一致）
++const STATUS_IDLE: i32 = 0;
++const STATUS_STARTING: i32 = 1;
++const STATUS_READY: i32 = 2;
++const STATUS_FAILED: i32 = 3;
++const STATUS_STOPPED: i32 = 4;
++
++// ---------------------------------------------------------------------------
++// 日志
++// ---------------------------------------------------------------------------
++
++static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
++
++fn log_blocking(bytes: &[u8]) {
++    if let Ok(mut guard) = LOG_FILE.lock() {
++        if let Some(file) = guard.as_mut() {
++            let _ = file.write_all(bytes);
++        }
++    }
++}
++
++fn log_line(text: &str) {
++    log_blocking(text.as_bytes());
++    let _ = LOG_FILE.lock().map(|mut g| {
++        if let Some(file) = g.as_mut() {
++            let _ = file.write_all(b"\n");
++        }
++    });
++}
++
++fn open_log(path: &std::path::Path) -> Result<(), String> {
++    let file = std::fs::OpenOptions::new()
++        .create(true)
++        .append(true)
++        .open(path)
++        .map_err(|error| format!("open {}: {error}", path.display()))?;
++    match LOG_FILE.lock() {
++        Ok(mut guard) => *guard = Some(file),
++        Err(poisoned) => *poisoned.into_inner() = Some(file),
++    }
++    Ok(())
++}
++
++struct FileWriter;
++
++impl Write for FileWriter {
++    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
++        log_blocking(buf);
++        Ok(buf.len())
++    }
++    fn flush(&mut self) -> std::io::Result<()> {
++        Ok(())
++    }
++}
++
++struct FileMakeWriter;
++
++impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FileMakeWriter {
++    type Writer = FileWriter;
++    fn make_writer(&'a self) -> Self::Writer {
++        FileWriter
++    }
++}
++
++fn install_subscriber() {
++    // 默认档位跟上上游一致；想看更细的日志：宿主设置 RUST_LOG。
++    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
++        .unwrap_or_else(|_| "dbx_web=info,tower_http=info".parse().unwrap());
++    // try_init：上游 serve() 里也是 try_init，谁先装谁生效。
++    let _ = tracing_subscriber::fmt()
++        .with_env_filter(filter)
++        .with_writer(FileMakeWriter)
++        .with_ansi(false)
++        .try_init();
++}
++
++fn install_panic_hook() {
++    let previous = std::panic::take_hook();
++    std::panic::set_hook(Box::new(move |info| {
++        // release profile 是 panic = "abort"，hook 跑完进程就没了，必须同步落盘。
++        log_line(&format!("[dbx-ohos] PANIC {info}"));
++        previous(info);
++    }));
++}
++
++// ---------------------------------------------------------------------------
++// 状态
++// ---------------------------------------------------------------------------
++
++static STATUS: AtomicI32 = AtomicI32::new(STATUS_IDLE);
++static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
++static LAST_PORT: AtomicU32 = AtomicU32::new(0);
++/// 启动时定的监听地址，`wait_ready` 靠它做 TCP 探活。
++static PROBE_ADDR: Mutex<Option<SocketAddr>> = Mutex::new(None);
++
++fn set_last_error(message: impl Into<String>) {
++    let message = message.into();
++    log_line(&format!("[dbx-ohos] ERROR {message}"));
++    match LAST_ERROR.lock() {
++        Ok(mut guard) => *guard = Some(message),
++        Err(poisoned) => *poisoned.into_inner() = Some(message),
++    }
++}
++
++fn last_error() -> String {
++    match LAST_ERROR.lock() {
++        Ok(guard) => guard.clone().unwrap_or_default(),
++        Err(poisoned) => poisoned.into_inner().clone().unwrap_or_default(),
++    }
++}
++
++fn status() -> i32 {
++    STATUS.load(Ordering::SeqCst)
++}
++
++/// 读 NUL 结尾的 C 字符串；NULL 或非 UTF-8 都当没给。
++///
++/// # Safety
++/// `ptr` 要么是 NULL，要么指向一段以 NUL 结尾、生命周期覆盖本次调用的内存。
++unsafe fn read_cstr(ptr: *const c_char) -> Option<String> {
++    if ptr.is_null() {
++        return None;
++    }
++    CStr::from_ptr(ptr).to_str().ok().map(str::to_string)
++}
++
++/// TCP 探活：能连上就认为 axum 已经在 accept 了。
++fn probe(addr: &SocketAddr) -> bool {
++    TcpStream::connect_timeout(addr, Duration::from_millis(200)).is_ok()
++}
++
++// ---------------------------------------------------------------------------
++// C ABI
++// ---------------------------------------------------------------------------
++
++/// 返回 C ABI 版本号。宿主先核对，不一致就拒绝启动。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_abi_version() -> i32 {
++    ABI_VERSION
++}
++
++/// 历史 exec 探针的**符号桩**（OHOS-PATCH(0002)）。
++///
++/// 这个函数原本回答「应用沙箱能不能 exec 自己释放的 ELF」，结论早已落地（不能，
++/// BinSec 管控），功能本身不再需要。
++///
++/// 但 **NAPI 桥 `libdbxshell.so` 仍按名字引用它**（`dbx_ohos_ffi.h:82`）。删掉会在
++/// 动态链接器 relocate 阶段直接失败：
++///
++/// ```text
++/// MUSL-LDSO: relocating failed: symbol not found.
++///   dso=/data/storage/el1/bundle/libs/arm64/libdbxshell.so s=dbx_ohos_probe_exec
++/// ```
++///
++/// 后果是 native module 整个加载不上 → ArkTS 侧 `abiVersion` 是 undefined →
++/// 「后端启动失败」（2026-10-30 真机实测，release 包首启就这样）。
++///
++/// ⚠️ PC 上的 `dbx-so-check` 测不出这个：它只 dlsym 一个符号，不看「谁引用了我」。
++/// 等 NAPI 桥里的 ProbeExecute 一起删掉后再移除本桩。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_probe_exec(subjects: *const c_char, log_path: *const c_char) -> i32 {
++    let _ = (subjects, log_path);
++    -1
++}
++
++/// 启动后端。立刻返回，不等服务就绪。
++///
++/// - `data_dir`：必填。服务的数据根目录，必须是应用可写目录（如 `filesDir/dbx`）。
++///   `server.log`、`dbx.db`、`secret.key` 都落在这里。
++/// - `static_dir`：前端产物目录（内含 `index.html`）。传 NULL 表示只提供 API。
++/// - `bind_host`：监听地址。传 NULL 用 `127.0.0.1`。
++/// - `port`：监听端口。传 0 由系统分配（宿主再用 [`dbx_ohos_server_port`] 读回）。
++///
++/// 返回 `0` 成功、`-1` 已在运行、`-2` 启动失败（原因见 [`dbx_ohos_server_error`]）。
++///
++/// # 配置只生效一次
++/// 上游 `serve()` 是从环境变量读配置的，而环境变量是进程级的 —— 换配置必须重启
++/// 应用进程。同时 `dbx.db` 的 AES 密钥（`.dbx/secret.key`）也绑在 `data_dir` 上，
++/// 跨设备直接拷 `dbx.db` 会解不开，别这么做。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_server_start(
++    data_dir: *const c_char,
++    static_dir: *const c_char,
++    bind_host: *const c_char,
++    port: u16,
++) -> i32 {
++    let previous = status();
++    if previous != STATUS_IDLE && previous != STATUS_STOPPED {
++        set_last_error("server already started");
++        return START_ALREADY;
++    }
++
++    // 从这个分支往后，失败都要把状态复位，否则宿主重试会一直拿到 -1。
++    let data_dir = match unsafe { read_cstr(data_dir) } {
++        Some(value) if !value.is_empty() => std::path::PathBuf::from(value),
++        _ => {
++            STATUS.store(STATUS_IDLE, Ordering::SeqCst);
++            set_last_error("data_dir is required");
++            return START_FAILED;
++        }
++    };
++    if let Err(error) = std::fs::create_dir_all(&data_dir) {
++        STATUS.store(STATUS_IDLE, Ordering::SeqCst);
++        set_last_error(format!("create data_dir {}: {error}", data_dir.display()));
++        return START_FAILED;
++    }
++
++    // 日志第一件事落地：后面任何失败才有现场可看。
++    if let Err(error) = open_log(&data_dir.join("server.log")) {
++        set_last_error(error);
++        STATUS.store(STATUS_IDLE, Ordering::SeqCst);
++        return START_FAILED;
++    }
++    install_panic_hook();
++    install_subscriber();
++
++    // OHOS-PATCH(0013) 内置 JRE：鸿蒙上 dbx 的 JDBC agent 要拉起 `java` 子进程，
++    // 官方 dbx-jre 是 glibc 的（INTERP=/lib/ld-linux-aarch64.so.1），在鸿蒙上连 loader
++    // 都找不到。改用 brew 的 openjdk@21（musl 版，INTERP=/lib/ld-musl-aarch64.so.1），
++    // 用 jlink 裁成 headless 40MB 后随 HAP 分发，首次启动解压到 <data_dir>/jre。
++    //
++    // 上游的 java 探测会读 JAVA_HOME / PATH（见 dbx-core 的 resolve_java_runtime），
++    // 所以这里在**上游读环境变量之前**把 JAVA_HOME 指好。
++    // SAFETY: 此刻服务还没起来，仍是单线程启动阶段。
++    // 注意：ArkTS 侧已不再解压内置 JRE（`ensureJre()` 于 2026-11-02 移除），
++    // 落位规则以本函数的 HNP 探测为准。
++
++    // OHOS-PATCH(0018) Java 运行时按「能不能 exec」排优先级：
++    //   ① **私有 HNP 里的 JRE 21** —— `/data/app/<name>.org/<name>_<ver>/bin/java`
++    //      安装器签发位置，能 execve，而且就是我们要的 21。
++    //   ② 系统公共 HNP 的毕昇 JDK（`/data/service/hnp/bin/java`）—— 能 exec，但只有 17。
++    //   ③ 自带 `<data_dir>/agents/jre-21` —— **已移除**（沙箱内 EPERM，永远不会命中）
++    //
++    // 背景（2026-11-02 实测，达梦 JDBC 驱动）：
++    //   spawn .../agents/jre-21/bin/java → `Operation not permitted (os error 1)`，
++    //   权限位已是 0755 → 这是 BinSec 的二进制管控，不是 chmod 能解的。
++    //   HNP 安装后 appspawn 会把 `/data/app/el1/bundle/<user>/hnp/<bundle>` bind mount
++    //   到沙箱内的 `/data/app`，所以应用里看到的是 `/data/app/<name>.org/<name>_<ver>`。
++    //   版本号会随打包变，所以这里遍历两层找 `bin/java`，不写死版本。
++    fn find_hnp_java_home() -> Option<std::path::PathBuf> {
++        let mut hits: Vec<std::path::PathBuf> = Vec::new();
++        // 只认「真 JRE home」：既有 bin/java，又有 lib/modules。
++        // ⚠️ 不能只看 bin/java —— HNP 安装器会自动生成 `/data/app/bin/` 软链目录
++        //    （里面就有 java、keytool），那是软链堆放点，不是 java.home。
++        fn is_jre_home(path: &std::path::Path) -> bool {
++            path.join("bin").join("java").exists() && path.join("lib").join("modules").exists()
++        }
++        // 先看环境变量：HNP 私有/公共根由 appspawn 注入，最权威。
++        for var in ["HNP_PRIVATE_HOME", "HNP_PUBLIC_HOME"] {
++            match std::env::var(var) {
++                Ok(value) => log_line(&format!("[dbx-ohos] env {var}={value}")),
++                Err(_) => log_line(&format!("[dbx-ohos] env {var} 未设置")),
++            }
++        }
++        // 候选根逐个探测，并把「里面有什么」写进日志 —— 沙箱布局只能靠实测。
++        let roots = ["/data/app", "/data/app/el1/bundle/100/hnp/com.kehahn.dbx"];
++        for root in roots {
++            let path = std::path::Path::new(root);
++            log_line(&format!("[dbx-ohos] 探测 {root}: exists={}", path.exists()));
++            if !path.exists() {
++                continue;
++            }
++            if is_jre_home(path) {
++                hits.push(path.to_path_buf());
++            }
++            match std::fs::read_dir(path) {
++                Ok(entries) => {
++                    let mut names: Vec<String> = Vec::new();
++                    for entry in entries.flatten() {
++                        let level1 = entry.path();
++                        names.push(level1.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
++                        if !level1.is_dir() {
++                            continue;
++                        }
++                        if is_jre_home(&level1) {
++                            hits.push(level1.clone());
++                        }
++                        if let Ok(inner) = std::fs::read_dir(&level1) {
++                            let mut inner_names: Vec<String> = Vec::new();
++                            for sub in inner.flatten() {
++                                let level2 = sub.path();
++                                let has_java = is_jre_home(&level2);
++                                inner_names.push(format!(
++                                    "{}:jre_home={has_java}",
++                                    level2.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
++                                ));
++                                if has_java {
++                                    hits.push(level2.clone());
++                                }
++                            }
++                            log_line(&format!(
++                                "[dbx-ohos] {} 二级内容: {inner_names:?}",
++                                level1.display()
++                            ));
++                        }
++                    }
++                    log_line(&format!("[dbx-ohos] {root} 一级内容: {names:?}"));
++                }
++                Err(error) => log_line(&format!("[dbx-ohos] read_dir({root}) 失败: {error}")),
++            }
++        }
++        if let Some(first) = hits.first() {
++            log_line(&format!("[dbx-ohos] HNP java 候选: {}", first.display()));
++        } else {
++            log_line("[dbx-ohos] HNP 内未发现完整 JRE（需要 bin/java + lib/modules）");
++        }
++        hits.into_iter().next()
++    }
++
++    let hnp_java_home = find_hnp_java_home();
++    let system_hnp = std::path::Path::new("/data/service/hnp");
++    let java_home: Option<std::path::PathBuf> = if hnp_java_home.is_some() {
++        hnp_java_home.clone()
++    } else if system_hnp.join("bin").join("java").exists() {
++        Some(system_hnp.to_path_buf())
++    } else {
++        None
++    };
++
++    if let Some(home) = &java_home {
++        let old_path = std::env::var("PATH").unwrap_or_default();
++        // 🔴 必须给 LD_LIBRARY_PATH：HNP 里的 JRE 是 brew 的 openjdk 21（musl），
++        //    它的 bin/java 和 libjli.so 都 NEEDED `libz.so.1`（zlib-ng），
++        //    而 HarmonyOS 系统只有 libzstd.z.so、**没有 libz.so.1** →
++        //      Error relocating libjli.so: inflateInit2_: symbol not found
++        //    把 brew 的 libz.so.1 一起打进 HNP 的 lib/ 后，还要让链接器找得到：
++        //    用环境变量比 patchelf 改 rpath 可靠得多 —— patchelf 改过的 ELF
++        //    再走 binary-sign-tool 会 `WriteSecDataToFile error`（签不上，
++        //    HNP 安装器就拒装）。ELF 不动 → 原有签名全部继续有效。
++        let lib_dir = home.join("lib");
++        let old_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
++        unsafe {
++            std::env::set_var(
++                "LD_LIBRARY_PATH",
++                format!(
++                    "{}:{}:{}",
++                    lib_dir.join("server").display(),
++                    lib_dir.display(),
++                    old_ld
++                ),
++            );
++        }
++        unsafe {
++            std::env::set_var("JAVA_HOME", home);
++            std::env::set_var("PATH", format!("{}/bin:{}", home.display(), old_path));
++        }
++        log_line(&format!(
++            "[dbx-ohos] Java 运行时: JAVA_HOME={}（{}）",
++            home.display(),
++            if hnp_java_home.is_some() { "私有 HNP" } else { "系统公共 HNP" }
++        ));
++
++        // 同 0013b：把 java_runtime.mode 钉成 system，否则 dbx 会因为
++        // 「registry 里的版本 != 本地版本」判成未安装，转头去下载官方 glibc 版 JRE。
++        let state_path = data_dir.join("agents").join("state.json");
++        let mut state_json: serde_json::Value = std::fs::read_to_string(&state_path)
++            .ok()
++            .and_then(|text| serde_json::from_str(&text).ok())
++            .unwrap_or_else(|| serde_json::json!({}));
++        if !state_json.is_object() {
++            state_json = serde_json::json!({});
++        }
++        let obj = state_json.as_object_mut().expect("checked above");
++        let runtime = obj.entry("java_runtime").or_insert_with(|| serde_json::json!({}));
++        if !runtime.is_object() {
++            *runtime = serde_json::json!({});
++        }
++        runtime["mode"] = serde_json::json!("system");
++        if let Ok(text) = serde_json::to_string_pretty(&state_json) {
++            let _ = std::fs::write(&state_path, text);
++        }
++    } else {
++        log_line("[dbx-ohos] 未找到可用的 java（HNP 与系统均无），JDBC 系驱动将不可用");
++    }
++
++    // （2026-11-02 移除）这里原本是「自带 JRE」分支：给 <data_dir>/agents/jre-21 补 0755
++    // 并设 JAVA_HOME。已删，原因是它永远不可用 —— 沙箱里的 ELF execve 报 EPERM，
++    // 而 JRE 21 现在走私有 HNP（见上面的三级选择）。留着只会让排查误以为还有第三条通路。
++
++    // OHOS-PATCH(0016) 嵌入式 JVM 探针 —— **2026-11-02 20:00 停用**。
++    //
++    // 实测结果：dlopen("libjvm.so")=ok、dlsym("JNI_CreateJavaVM")=ok，
++    // 但 JNI_CreateJavaVM 恒返回 -3（JNI_EINVAL），而且**调用之后应用会闪退**
++    //（server.log 停在「JVM 探针准备」，进程直接没了）。
++    // 说明失败路径下 JVM 残留了半初始化状态，把宿主进程带崩了。
++    //
++    // 结论：嵌入式 JVM 这条路在当前 harmonybrew 的 libjvm.so 上走不通。
++    // 探针代码保留在 dbx_probe_jvm（可用 HTTP 手动触发），但**不放在启动路径上**。
++
++    let static_dir = unsafe { read_cstr(static_dir) }.filter(|value| !value.is_empty());
++    let bind_host = unsafe { read_cstr(bind_host) }
++        .filter(|value| !value.is_empty())
++        .unwrap_or_else(|| DEFAULT_BIND.to_string());
++    let ip: IpAddr = match bind_host.parse() {
++        Ok(ip) => ip,
++        Err(error) => {
++            let reason = format!("invalid bind_host {bind_host}: {error}");
++            set_last_error(reason);
++            STATUS.store(STATUS_IDLE, Ordering::SeqCst);
++            return START_FAILED;
++        }
++    };
++    let addr = SocketAddr::new(ip, port);
++
++    log_line(&format!(
++        "[dbx-ohos] abi v{ABI_VERSION}, data_dir={}, static_dir={:?}, addr={addr}",
++        data_dir.display(),
++        static_dir
++    ));
++
++    // 端口预检。上游 `serve()` 里 bind 失败是 `expect()` —— release 下 panic=abort，
++    // 整个应用进程会直接没了。所以先自己试 bind 一次，把"端口被占"变成可读错误。
++    // 检查完立刻释放，中间有极短的竞态窗口，可接受（端口由宿主选定，不会外人来抢）。
++    if let Err(error) = TcpListener::bind(addr) {
++        let reason = format!("bind {addr}: {error}");
++        set_last_error(reason);
++        STATUS.store(STATUS_IDLE, Ordering::SeqCst);
++        return START_FAILED;
++    }
++
++    // 注入配置。上游 serve() 全程读这几个变量，必须在起服务线程之前设好。
++    //
++    // 关掉上游的 HTTP 登录闸：这道密码闸是给 0.0.0.0 上的 Web/Docker 形态用的，
++    // 在鸿蒙这边不成立 —— 只绑回环、只有本应用够得着，而且它**不加密本地库**
++    // （dbx.db 无论开关都是 SQLite，密钥在 .dbx/secret.key）。留着只会让用户
++    // 首次启动多设一个密码，纯摩擦。桌面形态也没这一步。
++    std::env::set_var("DBX_DATA_DIR", &data_dir);
++    std::env::set_var("DBX_BIND_ADDR", &bind_host);
++    std::env::set_var("DBX_PORT", port.to_string());
++    std::env::set_var("DBX_DISABLE_PASSWORD", "1");
++    // OHOS-PATCH(0002) 仅本机回环监听时放开内置 Streamable HTTP MCP 托管开关（仍强制 Bearer Token + Host 白名单）
++    if bind_host == "127.0.0.1" {
++        std::env::set_var("DBX_OHOS_LOCAL_MCP", "1");
++    }
++    if let Some(dir) = static_dir.as_deref() {
++        std::env::set_var("DBX_STATIC_DIR", dir);
++    }
++    // 能力闸门（补丁 0007）：禁在线装驱动/插件、禁自更新。
++    //
++    // **2026-11-02 改：默认关闭。** 原来默认 =1，导致用户点任何"装驱动"都收到
++    // 「该操作在鸿蒙发行版中不可用」，而 DBX 本身是支持在线下载驱动的（registry 通）。
++    // 韩老师明确「本身就是支持下载的，把下载放开」。
++    //
++    // 上架时若要收紧，在 ArkTS 侧或构建脚本里显式设 `DBX_OHOS_POLICY=1` 即可，
++    // 不需要改代码、也不需要编两个包。
++    if std::env::var_os("DBX_OHOS_POLICY").is_none() {
++        std::env::set_var("DBX_OHOS_POLICY", "0");
++    }
++
++    match PROBE_ADDR.lock() {
++        Ok(mut guard) => *guard = Some(addr),
++        Err(poisoned) => *poisoned.into_inner() = Some(addr),
++    }
++    LAST_PORT.store(u32::from(port), Ordering::SeqCst);
++    STATUS.store(STATUS_STARTING, Ordering::SeqCst);
++
++    let spawned = std::thread::Builder::new()
++        .name("dbx-server".to_string())
++        .spawn(|| {
++            // 自建运行时而不是 #[tokio::main]：宿主是 NAPI 主线程，
++            // 不能被 block_on 占住，服务必须跑在自己的线程上。
++            let runtime = match tokio::runtime::Builder::new_multi_thread()
++                .enable_all()
++                .thread_name("dbx-tokio")
++                .build()
++            {
++                Ok(runtime) => runtime,
++                Err(error) => {
++                    set_last_error(format!("build tokio runtime: {error}"));
++                    STATUS.store(STATUS_FAILED, Ordering::SeqCst);
++                    return;
++                }
++            };
++            match runtime.block_on(dbx_web::serve()) {
++                Ok(()) => {
++                    log_line("[dbx-ohos] server thread exited cleanly");
++                    STATUS.store(STATUS_STOPPED, Ordering::SeqCst);
++                }
++                Err(error) => {
++                    set_last_error(error);
++                    STATUS.store(STATUS_FAILED, Ordering::SeqCst);
++                }
++            }
++        });
++
++    match spawned {
++        Ok(_handle) => {
++            log_line("[dbx-ohos] server thread spawned");
++            START_OK
++        }
++        Err(error) => {
++            STATUS.store(STATUS_IDLE, Ordering::SeqCst);
++            set_last_error(format!("spawn server thread: {error}"));
++            START_FAILED
++        }
++    }
++}
++
++/// 等后端就绪。`timeout_ms` 建议 10000。
++///
++/// 返回 `0` 就绪、`1` 超时、`2` 启动失败（原因见 [`dbx_ohos_server_error`]）、
++/// `3` 已停止。
++///
++/// 判定方式是自己 TCP 探活 —— 上游没有 ready 回调，也不值得为此在 serve() 里加接缝。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_server_wait_ready(timeout_ms: u32) -> i32 {
++    let addr = match PROBE_ADDR.lock() {
++        Ok(guard) => *guard,
++        Err(poisoned) => *poisoned.into_inner(),
++    };
++    let Some(addr) = addr else {
++        return WAIT_STOPPED;
++    };
++
++    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
++    loop {
++        match status() {
++            STATUS_READY => return WAIT_READY,
++            STATUS_FAILED => return WAIT_FAILED,
++            STATUS_STOPPED => return WAIT_STOPPED,
++            STATUS_IDLE => return WAIT_STOPPED,
++            _ => {}
++        }
++        if probe(&addr) {
++            STATUS.store(STATUS_READY, Ordering::SeqCst);
++            log_line(&format!("[dbx-ohos] ready on {addr}"));
++            return WAIT_READY;
++        }
++        if Instant::now() >= deadline {
++            log_line(&format!("[dbx-ohos] wait_ready timeout after {timeout_ms}ms"));
++            return WAIT_TIMEOUT;
++        }
++        std::thread::sleep(POLL_INTERVAL);
++    }
++}
++
++/// 服务状态码：`0` 未启动、`1` 启动中、`2` 已就绪、`3` 失败、`4` 已停止。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_server_status() -> i32 {
++    status()
++}
++
++/// 服务实际监听的端口；未启动时返回 `0`。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_server_port() -> u16 {
++    LAST_PORT.load(Ordering::SeqCst) as u16
++}
++
++/// 把最后一次错误信息写进调用方缓冲区（含结尾 NUL）。
++///
++/// 返回写入的字节数（不含 NUL）；缓冲区为 NULL 或不够长时返回所需长度，
++/// 此时不写入任何内容 —— 调用方可以据此扩容重试。
++///
++/// # Safety
++/// `buf` 要么是 NULL，要么可写且至少有 `buf_len` 字节。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_server_error(buf: *mut c_char, buf_len: u32) -> i32 {
++    let message = last_error();
++    let bytes = message.as_bytes();
++    let needed = bytes.len() + 1;
++    if buf.is_null() || (buf_len as usize) < needed {
++        return needed as i32;
++    }
++    unsafe {
++        std::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, bytes.len());
++        *buf.add(bytes.len()) = 0;
++    }
++    bytes.len() as i32
++}
++
++/// 请求关停并最多等 `timeout_ms`。
++///
++/// 返回 `0` 已停止、`1` 超时。
++///
++/// # 这里不真的停服务（与 0.6.15 不同，故意的）
++///
++/// 上游 `serve()` 的 shutdown 只由 SIGTERM / Ctrl-C 触发，没有对外 API；要支持
++/// 主动关停就得再往 `serve()` 里加一个接缝。而鸿蒙应用的后端与进程同生共死 ——
++/// 应用被关掉，进程没了，服务自然结束。所以这里只把状态置为 STOPPED，让宿主
++/// 拿到一致的返回值，不阻塞、不假装等待。
++///
++/// 若将来需要"进程内重启后端"，正确做法是在 `serve()` 里补一个
++/// `pub fn request_shutdown()`（上游已有 CancellationToken，只是没导出），
++/// 那会是补丁 0001 的扩展。
++#[no_mangle]
++pub extern "C" fn dbx_ohos_server_stop(_timeout_ms: u32) -> i32 {
++    let current = status();
++    if current == STATUS_IDLE || current == STATUS_STOPPED {
++        return 0;
++    }
++    log_line("[dbx-ohos] stop requested (status → stopped; 线程随进程结束)");
++    STATUS.store(STATUS_STOPPED, Ordering::SeqCst);
++    0
++}
++
++// ---------------------------------------------------------------------------
++// OHOS-PATCH(0016) 嵌入式 JVM 探针
++//
++// 背景：鸿蒙应用进程**不能 execve** 数据目录里的 ELF（SELinux EPERM），
++// 所以 `java -jar agent.jar` 这条子进程路线走不通。唯一可行的是把 libjvm.so
++// `dlopen` 进进程，用 `JNI_CreateJavaVM` 在进程内起一个 JVM。
++//
++// 这个导出函数只做**可行性验证**：dlopen 库、取符号、尝试创建 JVM，
++// 把每一步的结果以 JSON 字符串返回（调用方负责 free）。
++//
++// 调用方需要提供：
++//   · java_home —— 一个目录，里面有 lib/modules（JVM 的模块镜像）
++//   · libjvm_path —— libjvm.so 的绝对路径（在 HAP 的 libs/ 下）
++// ---------------------------------------------------------------------------
++
++/// 最小 JNI 类型（避免引入 jni crate）。
++type Jint = i32;
++type Jobject = *mut std::ffi::c_void;
++
++#[repr(C)]
++struct JavaVMOption {
++    option_string: *mut std::ffi::c_char,
++    extra_info: *mut std::ffi::c_void,
++}
++
++#[repr(C)]
++struct JavaVMInitArgs {
++    version: Jint,
++    n_options: Jint,
++    options: *mut JavaVMOption,
++    ignore_unrecognized: u8,
++}
++
++// JNI_CreateJavaVM 的真实签名：第三参是 void*，指向 JavaVMInitArgs。
++// （不是 JavaVMOption —— 那是 args 内部指针指向的元素类型。）
++type CreateJavaVM = unsafe extern "C" fn(
++    pvm: *mut *mut std::ffi::c_void,
++    penv: *mut *mut std::ffi::c_void,
++    args: *mut std::ffi::c_void,
++) -> Jint;
++
++/// 探针：返回 JSON 字符串（调用方用 dbx_free_string 释放）。
++#[no_mangle]
++pub extern "C" fn dbx_probe_jvm(
++    libjvm_path: *const std::ffi::c_char,
++    java_home: *const std::ffi::c_char,
++) -> *mut std::ffi::c_char {
++    use std::ffi::CStr;
++
++    let lib_path = unsafe { CStr::from_ptr(libjvm_path) }.to_string_lossy().to_string();
++    let home = unsafe { CStr::from_ptr(java_home) }.to_string_lossy().to_string();
++
++    let mut report = serde_json::Map::new();
++    report.insert("libjvm".into(), serde_json::json!(lib_path));
++    report.insert("java_home".into(), serde_json::json!(home));
++    report.insert(
++        "lib_exists".into(),
++        serde_json::json!(std::path::Path::new(&lib_path).exists()),
++    );
++    report.insert(
++        "modules_exists".into(),
++        serde_json::json!(std::path::Path::new(&home).join("lib/modules").exists()),
++    );
++
++    let c_path = std::ffi::CString::new(lib_path.clone()).unwrap();
++    let lib = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW) };
++    if lib.is_null() {
++        let reason = unsafe {
++            let err = dlerror();
++            if err.is_null() { "unknown".to_string() } else { std::ffi::CStr::from_ptr(err).to_string_lossy().to_string() }
++        };
++        report.insert("dlopen".into(), serde_json::json!(format!("failed: {reason}")));
++        return to_c_string(&serde_json::Value::Object(report));
++    }
++    report.insert("dlopen".into(), serde_json::json!("ok"));
++
++    let sym_name = std::ffi::CString::new("JNI_CreateJavaVM").unwrap();
++    let symbol = unsafe { dlsym(lib, sym_name.as_ptr()) };
++    if symbol.is_null() {
++        report.insert("dlsym".into(), serde_json::json!("JNI_CreateJavaVM not found"));
++        return to_c_string(&serde_json::Value::Object(report));
++    }
++    report.insert("dlsym".into(), serde_json::json!("ok"));
++    let create: CreateJavaVM = unsafe { std::mem::transmute(symbol) };
++
++    // 组装 Oracle 风格的 JavaVMInitArgs（version 21 = JNI_VERSION_21）。
++    // 诊断阶段：先不传任何 VM 选项，排除"某个 -XX 参数不被识别 → EINVAL"的可能。
++    // 确认能起来之后再把 -Djava.home 加回来（java.home 也能用 JNI_SetJavaVM 之外的途径设）。
++    let mut options = [
++        format!("-Djava.home={home}"),
++    ]
++    .iter()
++    .map(|text| JavaVMOption {
++        option_string: std::ffi::CString::new(text.clone()).unwrap().into_raw(),
++        extra_info: std::ptr::null_mut(),
++    })
++    .collect::<Vec<_>>();
++
++    // JNI 版本常量是「主<<16」，不是「0x0001_00NN」。
++    //   JNI_VERSION_1_8 = 0x00010008、JNI_VERSION_9 = 0x00090000、JNI_VERSION_21 = 0x00150000
++    // 写错会被 JVM 判为 JNI_EINVAL(-3)（2026-11-02 实测，改了这里 create_rc 才正常）。
++    let mut args = JavaVMInitArgs {
++        version: 0x0001_0008, // JNI_VERSION_1_8（最保守，JVM 向后兼容）
++        n_options: options.len() as Jint,
++        options: options.as_mut_ptr(),
++        ignore_unrecognized: 1,
++    };
++
++    let mut vm: *mut std::ffi::c_void = std::ptr::null_mut();
++    let mut env: *mut std::ffi::c_void = std::ptr::null_mut();
++    let started = std::time::Instant::now();
++    let result = unsafe { create(&mut vm, &mut env, &mut args as *mut JavaVMInitArgs as *mut std::ffi::c_void) };
++    report.insert("create_rc".into(), serde_json::json!(result));
++    report.insert(
++        "elapsed_ms".into(),
++        serde_json::json!(started.elapsed().as_millis() as u64),
++    );
++    report.insert("vm".into(), serde_json::json!(format!("{vm:p}")));
++    report.insert("env".into(), serde_json::json!(format!("{env:p}")));
++    report.insert(
++        "verdict".into(),
++        serde_json::json!(if result == 0 { "JVM started" } else { "JNI_CreateJavaVM failed" }),
++    );
++
++    to_c_string(&serde_json::Value::Object(report))
++}
++
++fn to_c_string(value: &serde_json::Value) -> *mut std::ffi::c_char {
++    let text = value.to_string();
++    std::ffi::CString::new(text).unwrap_or_default().into_raw()
++}
++
++// libc 绑定（musl 里 dl 合并进 libc，不需要单独的 libdl）
++//
++// 都用裸 C 签名：dlopen 返回 NULL 表示失败，dlsym 同理。
++// 不能用 Result/Option —— 那是 Rust 的 ABI，不是 C 的。
++extern "C" {
++    fn dlopen(filename: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
++    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
++    fn dlerror() -> *mut std::ffi::c_char;
++}
++
++const RTLD_NOW: i32 = 2;
++
++// 这里原本有个 `current_library_dir()`（从 /proc/self/maps 反查 libs/ 目录），
++// 2026-11-03 删除：唯一的调用者是已作废的「自带 JRE」兜底分支（见 §15.10）。
++// 同样的探测在 `dbx_driver_agent::agent_manager::ohos_bundle_libs_dirs()` 里有一份，
++// 且那份才是 NCP 入口解析真正用的 —— 留两处只会让排查走错方向。

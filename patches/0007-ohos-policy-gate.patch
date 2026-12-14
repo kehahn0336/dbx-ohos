@@ -1,0 +1,379 @@
+diff --git a/crates/dbx-web/src/main.rs b/crates/dbx-web/src/main.rs
+index 0d89b49cfe..175158ebd8 100644
+--- a/crates/dbx-web/src/main.rs
++++ b/crates/dbx-web/src/main.rs
+@@ -2,6 +2,8 @@ mod auth;
+ mod credentials;
+ mod demo;
+ mod error;
++mod ohos_events; // OHOS-PATCH(0007) 鸿蒙单路复用 SSE（缓解 HTTP/1.1 同源 6 连接耗尽）
++mod ohos_policy; // OHOS-PATCH(0007) 鸿蒙发行版能力闸门（DBX_OHOS_POLICY=1）
+ mod routes;
+ mod sse;
+ mod ssh_prompt;
+@@ -592,8 +600,9 @@ async fn serve() -> Result<(), String> {
+     let demo_mode = demo::demo_mode_from_env();
+ 
+     let migration_ready = storage_migration_ready(&app_state).await;
++    let allow_managed_mcp = (!password_disabled && password_hash.is_some()) || ohos_policy::local_web_mcp_from_env(); // OHOS-PATCH(0007)
+     let web_mcp = Arc::new(if migration_ready {
+-        WebMcpRuntime::load(&app_state.storage, !password_disabled && password_hash.is_some())
++        WebMcpRuntime::load(&app_state.storage, allow_managed_mcp)
+             .await
+             .map_err(web_mcp_startup_error)?
+     } else {
+@@ -745,6 +754,7 @@ async fn serve() -> Result<(), String> {
+         .route("/ssh/prompts", get(routes::ssh_prompt::stream_ssh_prompts))
+         .route("/ssh/prompts/pending", get(routes::ssh_prompt::list_pending_ssh_prompts))
+         .route("/ssh/prompts/resolve", post(routes::ssh_prompt::resolve_ssh_prompt))
++        .route("/ohos/events", get(ohos_events::stream_ohos_events)) // OHOS-PATCH(0007) 单路复用 SSE
+         // Tunnel profiles
+         .route("/tunnel-profiles/list", get(routes::tunnel_profiles::load_tunnel_profiles))
+         .route("/tunnel-profiles/save", post(routes::tunnel_profiles::save_tunnel_profiles))
+@@ -1574,6 +1584,8 @@ async fn serve() -> Result<(), String> {
+     let api = add_mq_routes(api)
+         .layer(middleware::from_fn_with_state(web_state.clone(), migration_gate))
+         .layer(middleware::from_fn_with_state(web_state.clone(), demo::demo_mode_gate))
++        // OHOS-PATCH(0007) 鸿蒙发行版闸门：与 demo 闸同一层，按路径拦在线安装/自更新
++        .layer(middleware::from_fn_with_state(web_state.clone(), ohos_policy::ohos_policy_gate))
+         .layer(middleware::from_fn_with_state(web_state.clone(), auth::auth_middleware))
+         .with_state(web_state.clone());
+ 
+diff --git a/crates/dbx-web/src/ohos_events.rs b/crates/dbx-web/src/ohos_events.rs
+new file mode 100644
+index 0000000000..8616f2edb7
+--- /dev/null
++++ b/crates/dbx-web/src/ohos_events.rs
+@@ -0,0 +1,180 @@
++//! OHOS-PATCH(0007) —— 鸿蒙单路复用 SSE 事件流（`GET /api/ohos/events`）。
++//!
++//! # 为什么需要它
++//!
++//! 鸿蒙端 ArkWeb（Chromium 内核）通过**明文 HTTP/1.1** 访问本机 `127.0.0.1:<port>`，
++//! 浏览器对同一 origin 强制限制 **最多 6 个并发 HTTP/1.1 TCP 连接**。
++//! 上游 Web 模式把连接保活（liveness）、空闲断开（idle-closed）、插件事件、
++//! Agent 安装进度、SSH 主机指纹/二次验证弹窗各自开一条永久 `EventSource`，
++//! 最多可同时占掉 4~5 条连接槽位，留给业务 `fetch` 的槽位只剩 1~2 条——
++//! 并发连接多个 SSH 隧道数据库时，前 2 个抢到槽位，第 3、4 个直接堵死在浏览器连接池里超时。
++//!
++//! 这里把这 5 条常驻只读事件流合并到**唯一一条 SSE 连接**，按 SSE `event:` 名区分通道，
++//! 始终把至少 5 条 HTTP/1.1 连接槽位留给建连、查询与元数据请求。
++
++use std::convert::Infallible;
++use std::sync::Arc;
++
++use async_stream::stream;
++use axum::extract::State;
++use axum::response::sse::{Event, KeepAlive, Sse};
++use base64::Engine as _;
++use dbx_core::models::connection::ConnectionLivenessMessage;
++use futures::Stream;
++use serde::Serialize;
++use tokio::sync::broadcast::{self, error::RecvError};
++
++use crate::ssh_prompt::SshPromptEvent;
++use crate::state::WebState;
++
++#[derive(Debug, Serialize)]
++#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
++enum PluginStreamMessage {
++    Event { plugin_id: String, method: String, params: serde_json::Value },
++    Binary { plugin_id: String, channel: String, data_base64: String },
++    Lagged { skipped: u64 },
++}
++
++pub async fn stream_ohos_events(
++    State(state): State<Arc<WebState>>,
++) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
++    let mut liveness_rx = state.app.subscribe_connection_liveness();
++    let mut idle_closed_rx = state.app.subscribe_connection_idle_closed();
++    let mut plugin_events_rx = state.app.plugin_host.subscribe_events();
++    let mut plugin_binary_rx = state.app.plugin_host.subscribe_binary();
++    let (ssh_replay, mut ssh_rx) = state.ssh_prompts.subscribe();
++    let mut agent_progress_rx = {
++        let mut channels = state.sse_channels.write().await;
++        channels
++            .entry("agent-install-progress:global".to_string())
++            .or_insert_with(|| {
++                let (tx, _) = broadcast::channel::<String>(256);
++                tx
++            })
++            .subscribe()
++    };
++
++    let stream = stream! {
++        // 先重放当前挂起的 SSH prompt，语义与 /api/ssh/prompts 保持一致
++        for event in ssh_replay {
++            if let Ok(data) = serde_json::to_string(&event) {
++                yield Ok(Event::default().event("ssh_prompt").data(data));
++            }
++        }
++
++        let mut liveness_open = true;
++        let mut idle_closed_open = true;
++        let mut plugin_events_open = true;
++        let mut plugin_binary_open = true;
++        let mut ssh_open = true;
++        let mut agent_open = true;
++
++        while liveness_open
++            || idle_closed_open
++            || plugin_events_open
++            || plugin_binary_open
++            || ssh_open
++            || agent_open
++        {
++            tokio::select! {
++                res = liveness_rx.recv(), if liveness_open => match res {
++                    Ok(message) => {
++                        if let Ok(data) = serde_json::to_string(&message) {
++                            yield Ok(Event::default().event("liveness").data(data));
++                        }
++                    }
++                    Err(RecvError::Lagged(skipped)) => {
++                        log::warn!("OHOS mux liveness stream skipped {skipped} messages; requesting resync");
++                        if let Ok(data) = serde_json::to_string(&ConnectionLivenessMessage::Resync) {
++                            yield Ok(Event::default().event("liveness").data(data));
++                        }
++                    }
++                    Err(RecvError::Closed) => liveness_open = false,
++                },
++                res = idle_closed_rx.recv(), if idle_closed_open => match res {
++                    Ok(event) => {
++                        if let Ok(data) = serde_json::to_string(&event) {
++                            yield Ok(Event::default().event("idle_closed").data(data));
++                        }
++                    }
++                    Err(RecvError::Lagged(skipped)) => {
++                        log::warn!("OHOS mux idle-closed stream skipped {skipped} messages");
++                    }
++                    Err(RecvError::Closed) => idle_closed_open = false,
++                },
++                res = plugin_events_rx.recv(), if plugin_events_open => match res {
++                    Ok(event) => {
++                        let msg = PluginStreamMessage::Event {
++                            plugin_id: event.plugin_id,
++                            method: event.method,
++                            params: event.params,
++                        };
++                        if let Ok(data) = serde_json::to_string(&msg) {
++                            yield Ok(Event::default().event("plugin").data(data));
++                        }
++                    }
++                    Err(RecvError::Lagged(skipped)) => {
++                        let msg = PluginStreamMessage::Lagged { skipped };
++                        if let Ok(data) = serde_json::to_string(&msg) {
++                            yield Ok(Event::default().event("plugin").data(data));
++                        }
++                    }
++                    Err(RecvError::Closed) => plugin_events_open = false,
++                },
++                res = plugin_binary_rx.recv(), if plugin_binary_open => match res {
++                    Ok(message) => {
++                        let msg = PluginStreamMessage::Binary {
++                            plugin_id: message.plugin_id,
++                            channel: message.channel,
++                            data_base64: base64::engine::general_purpose::STANDARD.encode(message.data),
++                        };
++                        if let Ok(data) = serde_json::to_string(&msg) {
++                            yield Ok(Event::default().event("plugin").data(data));
++                        }
++                    }
++                    Err(RecvError::Lagged(skipped)) => {
++                        let msg = PluginStreamMessage::Lagged { skipped };
++                        if let Ok(data) = serde_json::to_string(&msg) {
++                            yield Ok(Event::default().event("plugin").data(data));
++                        }
++                    }
++                    Err(RecvError::Closed) => plugin_binary_open = false,
++                },
++                res = ssh_rx.recv(), if ssh_open => match res {
++                    Ok(event) => {
++                        if let Ok(data) = serde_json::to_string(&event) {
++                            yield Ok(Event::default().event("ssh_prompt").data(data));
++                        }
++                    }
++                    Err(RecvError::Lagged(skipped)) => {
++                        log::warn!("OHOS mux ssh-prompt stream skipped {skipped} messages; replaying pending");
++                        let pending = state.ssh_prompts.pending_requests();
++                        let sync = SshPromptEvent::Sync {
++                            pending_ids: pending.iter().map(|prompt| prompt.id.clone()).collect(),
++                        };
++                        if let Ok(data) = serde_json::to_string(&sync) {
++                            yield Ok(Event::default().event("ssh_prompt").data(data));
++                        }
++                        for request in pending {
++                            if let Ok(data) = serde_json::to_string(&SshPromptEvent::Prompt { request }) {
++                                yield Ok(Event::default().event("ssh_prompt").data(data));
++                            }
++                        }
++                    }
++                    Err(RecvError::Closed) => ssh_open = false,
++                },
++                res = agent_progress_rx.recv(), if agent_open => match res {
++                    Ok(payload) => {
++                        yield Ok(Event::default().event("agent_progress").data(payload));
++                    }
++                    Err(RecvError::Lagged(skipped)) => {
++                        log::warn!("OHOS mux agent-progress stream skipped {skipped} messages");
++                    }
++                    Err(RecvError::Closed) => agent_open = false,
++                },
++            }
++        }
++    };
++
++    Sse::new(stream).keep_alive(KeepAlive::default())
++}
+diff --git a/crates/dbx-web/src/ohos_policy.rs b/crates/dbx-web/src/ohos_policy.rs
+new file mode 100644
+index 0000000000..f3b404a5f8
+--- /dev/null
++++ b/crates/dbx-web/src/ohos_policy.rs
+@@ -0,0 +1,120 @@
++//! OHOS-PATCH(0007) —— 鸿蒙发行版的能力闸门。
++//!
++//! 由 `DBX_OHOS_POLICY=1` 打开。关掉（0 或未设）就是全功能版，同一个二进制。
++//!
++//! # 为什么拦这些
++//!
++//! 鸿蒙应用沙箱不能让应用自己装东西跑起来：驱动安装、插件安装、自更新，本质都是
++//! 「把远端代码弄进设备再执行」。这是应用市场的红线，也是我们 CLI 侧 `0004`
++//! （native child process）要替换掉的那条路径。与其等审核被打回，不如在路由层
++//! 直接关掉入口。
++//!
++//! 保留 `GET`：已装驱动列表、商店浏览、版本信息这些只读接口留着，用户至少能看见
++//! 「有哪些驱动、当前是什么版本」，只是装不了。
++//!
++//! # 为什么照 demo.rs 抄
++//!
++//! 上游已经有一套按路径前缀拦截的中间件（`demo_mode_gate`），语义完全对称：
++//! 公网演示版vs 鸿蒙发行版，都是"砍掉会改变服务器状态或引入远端代码的入口"。
++//! 复用同一套 `middleware_api_path_suffix` 与 403 + JSON 的返回形状，前端不用
++//! 为两种拦截写两份处理逻辑。
++
++use std::sync::Arc;
++
++use axum::extract::{Request, State};
++use axum::http::{Method, StatusCode};
++use axum::middleware::Next;
++use axum::response::{IntoResponse, Response};
++use axum::Json;
++
++use crate::auth::middleware_api_path_suffix;
++use crate::state::WebState;
++
++/// 非 GET 请求一律拦掉的前缀。
++///
++/// * `plugins/` —— 插件安装、卸载、启用、市场写操作
++/// * `jdbc/`    —— JDBC 驱动安装/删除
++/// * `agents/`  —— native agent 驱动安装/更新
++/// * `update/`  —— 客户端自更新
++///
++/// # 为什么 `cloud-sync/` 不在里面（2026-10-31 修正）
++///
++/// 最初把 `cloud-sync/` 也列进来了，理由是「配置外发通道，发行版不提供账号体系」。
++/// **这是错的**：`/cloud-sync/*` 全部是 WebDAV 快照同步 —— 用户拿自己的存储服务器
++/// （群晖、坚果云等）备份 SQL 快照，既不涉及账号体系，也不引入任何远端可执行代码。
++/// 真机上表现为：点「WebDAV 同步」整个页面底部弹出「该操作在鸿蒙发行版中不可用：
++/// 不允许在线安装驱动或插件」，文案与功能完全对不上。
++///
++/// 教训：闸门的判据必须是「会不会引入可执行的远端代码」，不是「听起来像云端功能」。
++const BLOCKED_PREFIXES: &[&str] = &["plugins/", "jdbc/", "agents/", "update/"];
++
++pub fn policy_from_env() -> bool {
++    policy_from_env_value(std::env::var("DBX_OHOS_POLICY").ok().as_deref())
++}
++
++/// 鸿蒙本机回环单机模式下允许管理内置 Streamable HTTP MCP（无 Web 登录密码但仍强制 Bearer Token + Host 白名单）。
++pub fn local_web_mcp_from_env() -> bool {
++    policy_from_env_value(std::env::var("DBX_OHOS_LOCAL_MCP").ok().as_deref())
++}
++
++fn policy_from_env_value(value: Option<&str>) -> bool {
++    value.map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on")).unwrap_or(false)
++}
++
++fn is_blocked(method: &Method, suffix: &str) -> bool {
++    method != Method::GET && BLOCKED_PREFIXES.iter().any(|prefix| suffix.starts_with(prefix))
++}
++
++pub async fn ohos_policy_gate(
++    State(state): State<Arc<WebState>>,
++    request: Request<axum::body::Body>,
++    next: Next,
++) -> Response {
++    if policy_from_env() {
++        let suffix = middleware_api_path_suffix(request.uri().path(), &state.public_base_path);
++        if suffix.is_some_and(|suffix| is_blocked(request.method(), suffix)) {
++            return (
++                StatusCode::FORBIDDEN,
++                Json(serde_json::json!({
++                    "code": "OHOS_POLICY_BLOCKED",
++                    "message": "该操作在鸿蒙发行版中不可用：不允许在线安装驱动或插件，也不支持自更新"
++                })),
++            )
++                .into_response();
++        }
++    }
++    next.run(request).await
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{is_blocked, policy_from_env_value};
++    use axum::http::Method;
++
++    #[test]
++    fn env_parsing_matches_other_gates() {
++        for value in ["1", "true", "YES", " on "] {
++            assert!(policy_from_env_value(Some(value)), "expected truthy: {value}");
++        }
++        for value in ["0", "false", "no", "", "off"] {
++            assert!(!policy_from_env_value(Some(value)), "expected falsy: {value:?}");
++        }
++        assert!(!policy_from_env_value(None));
++    }
++
++    #[test]
++    fn write_paths_are_blocked_but_reads_are_not() {
++        assert!(is_blocked(&Method::POST, "plugins/install"));
++        assert!(is_blocked(&Method::DELETE, "agents/xyz"));
++        assert!(is_blocked(&Method::POST, "update/apply"));
++        assert!(!is_blocked(&Method::GET, "plugins/installed"));
++        assert!(!is_blocked(&Method::GET, "agents/list"));
++        // 业务接口一个都不许误伤
++        assert!(!is_blocked(&Method::POST, "query/execute"));
++        assert!(!is_blocked(&Method::POST, "connection/connect"));
++        // WebDAV 快照同步是用户自己的存储，不是「在线装驱动」，必须放行
++        assert!(!is_blocked(&Method::POST, "cloud-sync/webdav/upload"));
++        assert!(!is_blocked(&Method::POST, "cloud-sync/webdav/download"));
++        assert!(!is_blocked(&Method::POST, "cloud-sync/webdav/test"));
++    }
++}
+diff --git a/crates/dbx-web/src/routes/app_settings.rs b/crates/dbx-web/src/routes/app_settings.rs
+index 85ac2f7270..8565bf8233 100644
+--- a/crates/dbx-web/src/routes/app_settings.rs
++++ b/crates/dbx-web/src/routes/app_settings.rs
+@@ -225,8 +225,9 @@ pub async fn load_web_capabilities(State(state): State<Arc<WebState>>) -> Json<W
+ pub async fn load_web_mcp_http_status(State(state): State<Arc<WebState>>) -> impl IntoResponse {
+     let endpoint_path =
+         if state.public_base_path == "/" { "/mcp".to_string() } else { format!("{}/mcp", state.public_base_path) };
+-    let management_available =
+-        !state.password_disabled && state.password_hash.read().await.is_some() && !state.demo_mode;
++    let management_available = ((!state.password_disabled && state.password_hash.read().await.is_some())
++        || crate::ohos_policy::local_web_mcp_from_env())
++        && !state.demo_mode; // OHOS-PATCH(0007)
+     let mut status = state.web_mcp.status(endpoint_path, management_available);
+     if state.demo_mode {
+         status.enabled = false;
+@@ -262,7 +263,8 @@ fn web_mcp_status_response(status: WebMcpHttpStatus) -> impl IntoResponse {
+ }
+ 
+ async fn ensure_web_mcp_management_allowed(state: &WebState, headers: &HeaderMap) -> Result<(), AppError> {
+-    if state.demo_mode || state.password_disabled || state.password_hash.read().await.is_none() {
++    let local_ohos_mcp = crate::ohos_policy::local_web_mcp_from_env(); // OHOS-PATCH(0007)
++    if state.demo_mode || (!local_ohos_mcp && (state.password_disabled || state.password_hash.read().await.is_none())) {
+         return Err(AppError::forbidden("Web MCP management requires password-protected DBX Web"));
+     }
+     if headers.get("x-dbx-mcp-settings").and_then(|value| value.to_str().ok()) != Some("1") {

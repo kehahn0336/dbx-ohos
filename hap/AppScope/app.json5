@@ -1,0 +1,24 @@
+{
+  "app": {
+    // 🔴 bundleName 与签名 profile **强绑定**：改这里必须同步重新生成签名材料
+    //    （`sh build.sh sign`，且需 devecocli 已登录），否则装机/上架都报 profile 不匹配。
+    //    2026-09-19 上架前定名：com.kehahn.dbx（原 com.han.dbx 作废）。
+    //    AGC 里创建应用时填的包名必须与此处逐字符一致。
+    // 版本号：1.2.2（store 档、无 AI）已于 2026-10 在华为应用市场通过。
+    // 🔴 2026-10-29 起：不再出非 AI 版本，一律 self 档（AI/MCP 全保留）。
+    //    versionCode 必须单调递增，且与已提交 AGC 的包一致 ——
+    //    已构建的 NextDB-1.2.3-release-ai.app 内部就是 code=1000023 / name=1.2.3。
+    // 1.3.1 提审被驳回「应用存在[安装失败]功能问题」（HNP 在无 hnp 服务的设备上装不上），
+    // 已改为「JRE 当共享库 + 进程内嵌 JVM」，故作废 1.3.1、升到 1.3.2 重新提审。
+    // 1.3.3（2026-11-07）：① jlink 模块表由手写 9 个改为全量 69 个 —— 1.3.2 的裁剪包
+    //   缺 java.desktop / java.sql.rowset 等 14 个模块，达梦等驱动在静态初始化即失败
+    //   （表现为「连不上 + 引擎侧零 TCP + 卡满 30 秒」）；构建期已加模块覆盖校验。
+    //   ② 补齐 Tauri 兼容层 plugin-fs 全部 26 条命令（导出/导入配置此前必失败）。
+    "bundleName": "com.kehahn.dbx",
+    "vendor": "han",
+    "versionCode": 1000035,
+    "versionName": "1.3.5",
+    "icon": "$media:layered_image",
+    "label": "$string:app_name"
+  }
+}
