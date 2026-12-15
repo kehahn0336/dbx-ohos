@@ -1,5 +1,7 @@
 # dbx-ohos — NextDB (from dbx) for HarmonyOS / OpenHarmony
 
+**中文** | [English](README.en.md)
+
 将开源多数据库客户端 [t8y2/dbx](https://github.com/t8y2/dbx)（Rust + Vue 3，Apache-2.0）移植到 **HarmonyOS / OpenHarmony（PC、平板与手机横屏）** 的社区适配工程。应用商店发行名称为 **NextDB(from dbx)**，当前版本 **v1.3.5**（基于上游 `v0.6.61`）。
 
 > 本仓库仅维护**补丁栈（`patches/`）、鸿蒙壳工程（`hap/`）与构建/校验工具链（`tools/`）**，不直接分叉拷贝上游全部源码；通过补丁栈可清晰审计每一处改动并在上游发版时低成本重放升级。
