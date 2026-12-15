@@ -71,9 +71,9 @@ bash tools/build-release-app.sh
 # 轨道 A：推送完整 master 历史到私有备份仓（backup-github / backup-gitee / backup-gitcode）
 sh tools/sync-private.sh
 
-# 轨道 B：导出脱敏干净快照到独立 public 分支并推送三端公开仓（github / gitee / gitcode）
+# 轨道 B：导出脱敏干净快照并推送三端公开仓（GitHub 自动默认英文 README，Gitee/GitCode 默认中文 README）
 # 自动剥离 build-profile.json5 签名密文、AGC 内部材料、个人绝对路径与实验残留，并通过涉敏门禁
-sh tools/sync-public.sh
+sh tools/sync-public.sh --push
 ```
 
 ---
