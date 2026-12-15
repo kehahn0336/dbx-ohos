@@ -1056,7 +1056,7 @@ export function bridgeInjectScript(capsJson: string, shapesJson: string, version
 
     function buildVersion(){
       return card("版本信息", function(body){
-        infoRow(body, "软件名称", mono("NextDB(from dbx)"));
+        infoRow(body, "软件名称", mono("NextDB"));
         infoRow(body, "本应用版本", mono(appVersion || "—"));
         infoRow(body, "适配的上游版本", mono("DBX 0.6.61"));
         var link = el("a", "font-mono text-primary underline underline-offset-2", "github.com/t8y2/dbx");

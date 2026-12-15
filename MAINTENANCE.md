@@ -103,7 +103,7 @@ sh tools/sync-public.sh --push
 
 | 项 | 值 |
 |---|---|
-| 应用显示名 / 包名 | **NextDB(from dbx)** / `com.kehahn.dbx` |
+| 应用显示名 / 包名 | **NextDB** / `com.kehahn.dbx` |
 | 当前版本 | **1.3.5 / versionCode 1000035**（上游 `t8y2/dbx v0.6.61`） |
 | 产品形态 | 统一 `self` 档（AI + 本机回环 HTTP MCP 默认关闭按需开启），当前 `WEB_VERSION = v91-self` |
 | 驱动运行时 | 15 个 Go NCP `.so` + 2 个 Rust `.so`（DuckDB / TDengine）+ 内嵌全量 69 模块 JRE 21（`libdbx_jvm.so` 启动） |

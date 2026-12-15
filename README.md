@@ -2,7 +2,7 @@
 
 **English** | [中文](README.zh-CN.md)
 
-Community port of the open-source multi-database client [t8y2/dbx](https://github.com/t8y2/dbx) (Rust + Vue 3, Apache-2.0) to **HarmonyOS / OpenHarmony** (PC, tablet, and landscape phone). Distributed on AppGallery as **NextDB(from dbx)**, currently at **v1.3.5** (tracking upstream `v0.6.61`).
+Community port of the open-source multi-database client [t8y2/dbx](https://github.com/t8y2/dbx) (Rust + Vue 3, Apache-2.0) to **HarmonyOS / OpenHarmony** (PC, tablet, and landscape phone). Distributed on AppGallery as **NextDB**, currently at **v1.3.5** (tracking upstream `v0.6.61`).
 
 > This repository maintains **only the patch stack (`patches/`), the HarmonyOS host shell (`hap/`), and the build/verification toolchain (`tools/`)**, rather than forking upstream source code directly. Every upstream change is explicitly tracked as an auditable patch so upstream upgrades can be replayed cleanly.
 
